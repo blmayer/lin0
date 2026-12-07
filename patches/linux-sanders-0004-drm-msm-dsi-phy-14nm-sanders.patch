@@ -1,0 +1,74 @@
+Subject: [PATCH] drm/msm/dsi: 14nm PHY fixes for sanders
+
+Display fix carried from the 7.2 sanders tree.
+
+---
+diff --git a/drivers/gpu/drm/msm/dsi/phy/dsi_phy_14nm.c b/drivers/gpu/drm/msm/dsi/phy/dsi_phy_14nm.c
+index a156c7e7c..af57c6fad 100644
+--- a/drivers/gpu/drm/msm/dsi/phy/dsi_phy_14nm.c
++++ b/drivers/gpu/drm/msm/dsi/phy/dsi_phy_14nm.c
+@@ -7,6 +7,7 @@
+ #include <linux/clk.h>
+ #include <linux/clk-provider.h>
+ #include <linux/delay.h>
++#include <linux/of.h>
+ 
+ #include "dsi_phy.h"
+ #include "dsi.xml.h"
+@@ -939,6 +940,47 @@ static void dsi_14nm_dphy_set_timing(struct msm_dsi_phy *phy,
+ 	       base + REG_DSI_14nm_PHY_LN_TIMING_CTRL_11(lane_idx));
+ }
+ 
++
++/* Optional board override. The calculated 14nm timings stripe the
++ * sanders Tianma panel; the stock phy-v2 bytes do not.
++ * Five lanes, eight register bytes each (CTRL4..CTRL11). The four
++ * data lanes match; lane 4 is the clock lane.
++ */
++static void dsi_14nm_apply_board_timings(struct msm_dsi_phy *phy)
++{
++	struct device_node *np = phy->pdev->dev.of_node;
++	u8 raw[40];
++	u32 pre = 0, post = 0;
++	const u8 *data, *clk;
++
++	if (!of_property_read_u32(np, "qcom,t-clk-pre", &pre))
++		phy->timing.shared_timings.clk_pre = pre;
++	if (!of_property_read_u32(np, "qcom,t-clk-post", &post))
++		phy->timing.shared_timings.clk_post = post;
++	if (of_property_read_variable_u8_array(np, "qcom,phy-timing-v2",
++					       raw, 40, 40) < 0)
++		return;
++
++	data = raw;
++	clk = raw + 4 * 8;
++	phy->timing.hs_exit = data[0];
++	phy->timing.hs_zero = data[1];
++	phy->timing.hs_prepare = data[2];
++	phy->timing.hs_trail = data[3];
++	phy->timing.hs_rqst = data[4];
++	phy->timing.ta_go = data[5] & 0x7;
++	phy->timing.ta_sure = (data[5] >> 4) & 0x7;
++	phy->timing.ta_get = data[6];
++	phy->timing.clk_zero = clk[1];
++	phy->timing.clk_prepare = clk[2];
++	phy->timing.clk_trail = clk[3];
++	phy->timing.hs_rqst_ckln = clk[4];
++	phy->timing.hs_prep_dly = 0;
++	phy->timing.hs_prep_dly_ckln = 0;
++	phy->timing.hs_halfbyte_en = 0;
++	phy->timing.hs_halfbyte_en_ckln = 0;
++}
++
+ static int dsi_14nm_phy_enable(struct msm_dsi_phy *phy,
+ 			       struct msm_dsi_phy_clk_request *clk_req)
+ {
+@@ -957,6 +999,8 @@ static int dsi_14nm_phy_enable(struct msm_dsi_phy *phy,
+ 		return -EINVAL;
+ 	}
+ 
++	dsi_14nm_apply_board_timings(phy);
++
+ 	data = 0x1c;
+ 	if (phy->usecase != MSM_DSI_PHY_STANDALONE)
+ 		data |= DSI_14nm_PHY_CMN_LDO_CNTRL_VREG_CTRL(32);

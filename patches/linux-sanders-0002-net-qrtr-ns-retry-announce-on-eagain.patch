@@ -1,0 +1,51 @@
+Subject: [PATCH] net: qrtr: ns: retry service announcements on -EAGAIN
+
+Since the HELLO handshake moved into the core, packets to a node are
+dropped with -EAGAIN until our HELLO to it went out from delayed work.
+announce_servers() runs on the remote HELLO and can lose that race; the
+announcement is never repeated, so the modem never sees the AP services
+(msm8953: modem stalls waiting for the IPA QMI service, watchdog fires).
+
+---
+diff --git a/net/qrtr/ns.c b/net/qrtr/ns.c
+index bcb090ee7..387e12ee1 100644
+--- a/net/qrtr/ns.c
++++ b/net/qrtr/ns.c
+@@ -5,6 +5,7 @@
+  * Copyright (c) 2020, Linaro Ltd.
+  */
+ 
++#include <linux/delay.h>
+ #include <linux/module.h>
+ #include <linux/qrtr.h>
+ #include <linux/workqueue.h>
+@@ -132,6 +133,7 @@ static int service_announce_new(struct sockaddr_qrtr *dest,
+ 	struct qrtr_ctrl_pkt pkt;
+ 	struct msghdr msg = { };
+ 	struct kvec iv;
++	int ret = 0, i;
+ 
+ 	trace_qrtr_ns_service_announce_new(srv->service, srv->instance,
+ 					   srv->node, srv->port);
+@@ -149,7 +151,20 @@ static int service_announce_new(struct sockaddr_qrtr *dest,
+ 	msg.msg_name = (struct sockaddr *)dest;
+ 	msg.msg_namelen = sizeof(*dest);
+ 
+-	return kernel_sendmsg(qrtr_ns.sock, &msg, &iv, 1, sizeof(pkt));
++	/* The core drops packets to a node with -EAGAIN until its own HELLO
++	 * to that node has gone out, which happens from delayed work. A
++	 * remote HELLO makes us announce right away and can lose that race,
++	 * and the announcement was never repeated: the modem then never saw
++	 * the AP's services (on msm8953 it stalls waiting for the IPA QMI
++	 * service and its watchdog fires). Retry for up to a second.
++	 */
++	for (i = 0; i < 50; i++) {
++		ret = kernel_sendmsg(qrtr_ns.sock, &msg, &iv, 1, sizeof(pkt));
++		if (ret != -EAGAIN)
++			break;
++		msleep(20);
++	}
++	return ret;
+ }
+ 
+ static void service_announce_del(struct sockaddr_qrtr *dest,

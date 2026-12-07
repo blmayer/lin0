@@ -1,0 +1,239 @@
+#!/bin/sh
+# One screen on /dev/tty0, redrawn every 5 seconds. No top.
+trap '' HUP
+
+pidfile=/run/dashboard.pid
+if [ "$1" != once ] && [ -f "$pidfile" ]; then
+	old=$(cat "$pidfile" 2>/dev/null)
+	if [ -n "$old" ] && [ "$old" != "$$" ] && [ -d "/proc/$old" ]; then
+		state=$(awk '/^State:/{print $2}' /proc/$old/status 2>/dev/null)
+		# A stopped copy is the previous dashboard. Take over.
+		if [ "$state" != "T" ]; then
+			exit 0
+		fi
+	fi
+fi
+echo $$ > "$pidfile"
+
+echo 0 > /sys/class/graphics/fb0/blank 2>/dev/null
+printf '\033[?25l' > /dev/tty0
+
+PREV_BUSY=0
+PREV_TOTAL=0
+PREV_RX=
+PREV_TX=
+PREV_IF=
+
+sample_cpu() {
+	set -- $(awk '/^cpu / { print $2, $3, $4, $5, $6, $7, $8, $9 }' /proc/stat)
+	BUSY=$(($1 + $2 + $3 + $6 + $7 + $8))
+	PREV_TOTAL_NOW=$((BUSY + $4 + $5))
+	if [ "$PREV_TOTAL" -gt 0 ]; then
+		db=$((BUSY - PREV_BUSY))
+		dt=$((PREV_TOTAL_NOW - PREV_TOTAL))
+		if [ "$dt" -gt 0 ]; then
+			CPU=$((db * 100 / dt))
+		else
+			CPU=0
+		fi
+	else
+		CPU=0
+	fi
+	PREV_BUSY=$BUSY
+	PREV_TOTAL=$PREV_TOTAL_NOW
+}
+
+draw() {
+	sample_cpu
+	set -- $(cut -d. -f1 /proc/uptime)
+	sec=$1
+	UP="$((sec / 3600))h $(((sec % 3600) / 60))m $((sec % 60))s"
+	LOAD=$(cut -d' ' -f1 /proc/loadavg)
+	PROCS=$(cut -d' ' -f4 /proc/loadavg)
+
+	set -- $(awk '/MemTotal/{t=$2} /MemAvailable/{a=$2} END { printf "%d %d", a/1024, t/1024 }' /proc/meminfo)
+	MEMFREE=$1
+	MEMTOTAL=$2
+	ROOT=$(df -k / | awk 'NR==2 { printf "%d", $4/1024 }')
+
+	BAT=$(cat /sys/class/power_supply/battery/capacity 2>/dev/null)
+	CHG=$(cat /sys/class/power_supply/qcom-smbchg/status 2>/dev/null)
+	[ -n "$BAT" ] || BAT=?
+	[ -n "$CHG" ] || CHG=unknown
+
+	TMAX=0
+	GPU=?
+	for z in /sys/class/thermal/thermal_zone*; do
+		[ -r "$z/temp" ] || continue
+		typ=$(cat "$z/type" 2>/dev/null)
+		val=$(cat "$z/temp" 2>/dev/null)
+		case $typ in
+		cpu*)
+			[ "$val" -gt "$TMAX" ] && TMAX=$val
+			;;
+		gpu*)
+			GPU=$((val / 1000))
+			;;
+		esac
+	done
+	CPUT=$((TMAX / 1000))
+
+	if [ -d /sys/class/net/wlan0 ]; then
+		wst=$(cat /sys/class/net/wlan0/operstate 2>/dev/null)
+		wip=$(ip addr show wlan0 2>/dev/null | awk '/inet / { print $2; exit }')
+		WIFI="wlan0 $wst"
+		[ -n "$wip" ] && WIFI="$WIFI  $wip"
+	else
+		WIFI="no wlan0"
+	fi
+
+	MODEM="not registered"
+	for d in /sys/class/remoteproc/remoteproc*; do
+		[ -r "$d/name" ] || continue
+		rn=$(cat "$d/name" 2>/dev/null)
+		rs=$(cat "$d/state" 2>/dev/null)
+		case $rn in
+		*modem*|*mss*|*4080000*)
+			MODEM="$rs"
+			;;
+		esac
+	done
+
+	# Optional key=value file written when a data session is up:
+	# apn= radio= reg= rssi= rsrp= rsrq=
+	APN=-
+	RADIO=-
+	REG=
+	RSSI=
+	RSRP=
+	RSRQ=
+	if [ -r /run/modem.status ]; then
+		while read -r line; do
+			case $line in
+			apn=*) APN=${line#apn=} ;;
+			radio=*) RADIO=${line#radio=} ;;
+			reg=*) REG=${line#reg=} ;;
+			rssi=*) RSSI=${line#rssi=} ;;
+			rsrp=*) RSRP=${line#rsrp=} ;;
+			rsrq=*) RSRQ=${line#rsrq=} ;;
+			esac
+		done < /run/modem.status
+	fi
+	if [ -n "$REG" ]; then
+		RADIO="$RADIO $REG"
+	fi
+	SIG=-
+	if [ -n "$RSRP" ] || [ -n "$RSRQ" ] || [ -n "$RSSI" ]; then
+		SIG=
+		[ -n "$RSRP" ] && SIG="$SIG rsrp $RSRP"
+		[ -n "$RSRQ" ] && SIG="$SIG rsrq $RSRQ"
+		[ -n "$RSSI" ] && SIG="$SIG rssi $RSSI"
+		SIG=${SIG# }
+	fi
+
+	MIF=
+	for cand in /sys/class/net/rmnet_ipa* /sys/class/net/rmnet* /sys/class/net/wwan*; do
+		[ -d "$cand" ] || continue
+		base=$(basename "$cand")
+		case $base in
+		lo|usb*|wlan*) continue ;;
+		esac
+		MIF=$base
+		break
+	done
+	IPV6=-
+	RATE=-
+	if [ -n "$MIF" ]; then
+		mst=$(cat /sys/class/net/$MIF/operstate 2>/dev/null)
+		# IPA leaves operstate "unknown" after IFF_UP. The low
+		# flag bit is IFF_UP; that is the state the screen should show.
+		flags=$(cat /sys/class/net/$MIF/flags 2>/dev/null)
+		case $mst in
+		up) ;;
+		*)
+			hex=${flags#0x}
+			last=${hex#${hex%?}}
+			case $last in
+			1|3|5|7|9|b|d|f|B|D|F) mst=up ;;
+			esac
+			;;
+		esac
+		MODEM="$MODEM $MIF $mst"
+		IPV6=$(ip addr show "$MIF" 2>/dev/null | awk '/inet6 / && $2 !~ /^fe80/ { print $2; exit }')
+		[ -n "$IPV6" ] || IPV6=-
+		rx=$(cat /sys/class/net/$MIF/statistics/rx_bytes 2>/dev/null)
+		tx=$(cat /sys/class/net/$MIF/statistics/tx_bytes 2>/dev/null)
+		if [ -n "$rx" ] && [ -n "$tx" ] && [ "$PREV_IF" = "$MIF" ] && [ -n "$PREV_RX" ]; then
+			dr=$(( (rx - PREV_RX) / 5 ))
+			dx=$(( (tx - PREV_TX) / 5 ))
+			if [ "$dr" -ge 1024 ] || [ "$dx" -ge 1024 ]; then
+				RATE="rx $((dr / 1024)) KB/s  tx $((dx / 1024)) KB/s"
+			else
+				RATE="rx ${dr} B/s  tx ${dx} B/s"
+			fi
+		fi
+		PREV_RX=$rx
+		PREV_TX=$tx
+		PREV_IF=$MIF
+	else
+		PREV_RX=
+		PREV_TX=
+		PREV_IF=
+	fi
+
+	if [ -d /sys/class/net/usb0 ]; then
+		uop=$(cat /sys/class/net/usb0/operstate 2>/dev/null)
+		uip=$(ip addr show usb0 2>/dev/null | awk '/inet / { print $2; exit }')
+		USB="$uop"
+		[ -n "$uip" ] && USB="$USB  $uip"
+	else
+		USB="down"
+	fi
+
+	out=/dev/tty0
+	[ -n "$DASH_OUT" ] && out=$DASH_OUT
+	{
+		printf '\033[H\033[J'
+		cat << 'LOGO'
+             _._            
+           e/` '\,.eo-__.   
+          '/.' .|_/e--. '\e 
+    ,;-o-.'|`  //e    e\ |` 
+  ./' ,e0\o   //-o.__. ,. \'
+ ./` /' -/e   e\o_/___.  \|'
+ e|`/`,o-o\  /v-/e_.  '\. \.
+'/  ._e._, \ //    \`  \e |'
+'|'"/     \.V |    `|' `|'|`
+`|e`|'    | # /    `|.  |`|`
+e|` `    /\- ,\    e|'  '\` 
+ '`    _/  / / \     `  `|' 
+   .,wW'^^^//;^-^;^;w_      
+LOGO
+		echo
+		printf '%-8s %s\n' kernel "$(uname -r)"
+		printf '%-8s %s\n' up "$UP"
+		printf '%-8s %s%%   load %s   %s\n' cpu "$CPU" "$LOAD" "$PROCS"
+		printf '%-8s %s / %s MB free\n' mem "$MEMFREE" "$MEMTOTAL"
+		printf '%-8s %s MB free\n' root "$ROOT"
+		echo
+		printf '%-8s %s%% %s\n' battery "$BAT" "$CHG"
+		printf '%-8s cpu %sC   gpu %sC\n' temp "$CPUT" "$GPU"
+		echo
+		printf '%-8s %s\n' wifi "$WIFI"
+		printf '%-8s %s\n' modem "$MODEM"
+		printf '%-8s %s\n' apn "$APN"
+		printf '%-8s %s\n' signal "$SIG"
+		printf '%-8s %s\n' ipv6 "$IPV6"
+		printf '%-8s %s\n' rate "$RATE"
+		printf '%-8s %s\n' usb "$USB"
+	} > "$out"
+}
+
+draw
+if [ "$1" = once ]; then
+	exit 0
+fi
+while true; do
+	sleep 5
+	draw
+done

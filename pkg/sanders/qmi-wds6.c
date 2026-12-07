@@ -23,6 +23,7 @@
 #define WDS_GET      0x002d
 #define WDS_FAMILY   0x004d
 #define WDS_BIND_MUX 0x00a2
+#define WDS_BIND_SUB 0x00af
 #define WDA_SET_FMT  0x0020
 #define DPM_OPEN     0x0020
 #define IP_IPV6      6
@@ -1027,13 +1028,13 @@ int main(void)
 			iface = candidates[c];
 			n = dpm_open_body(body, iface, rx, tx);
 			snprintf(label, sizeof(label),
-				 "dpm-open-port iface %u rx %u tx %u", iface, rx, tx);
+				 "dpm-open-port iface %u modem-rx %u modem-tx %u", iface, tx, rx);
 			rc = call(sock, dpm_node, dpm_port, &txn, DPM_OPEN,
 				  body, n, reply, sizeof(reply), 8, label);
 			if (rc == 19) {
 				n = dpm_hw_only(body, iface, rx, tx);
 				snprintf(label, sizeof(label),
-					 "dpm-open-hw iface %u rx %u tx %u", iface, rx, tx);
+					 "dpm-open-hw iface %u modem-rx %u modem-tx %u", iface, tx, rx);
 				rc = call(sock, dpm_node, dpm_port, &txn, DPM_OPEN,
 					  body, n, reply, sizeof(reply), 8, label);
 			}
@@ -1092,6 +1093,14 @@ int main(void)
 	}
 	if (!bound)
 		printf("bind-mux failed on every endpoint; starting anyway\n");
+
+	/* Bind this WDS client to the primary SIM subscription. The
+	 * msm8953 QRTR setups that carry data (vintage_net_qmi on FP3+) do
+	 * this before Start Network; best effort, older firmware lacks it.
+	 */
+	n = put_u32(body, 0x01, 1);
+	call(sock, wds_node, wds_port, &txn, WDS_BIND_SUB, body, n,
+	     reply, sizeof(reply), 8, "bind-subscription primary");
 
 	n = put_u8(body, 0x01, family);
 	call(sock, wds_node, wds_port, &txn, WDS_FAMILY, body, n,

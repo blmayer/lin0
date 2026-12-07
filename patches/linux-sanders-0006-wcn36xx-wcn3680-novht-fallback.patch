@@ -1,0 +1,43 @@
+Subject: [PATCH] wcn36xx: WCN3680 non-VHT fallback
+
+Wi-Fi fix carried from the 7.2 sanders tree.
+
+---
+diff --git a/drivers/net/wireless/ath/wcn36xx/smd.c b/drivers/net/wireless/ath/wcn36xx/smd.c
+index 81c2a24b3..c33d028eb 100644
+--- a/drivers/net/wireless/ath/wcn36xx/smd.c
++++ b/drivers/net/wireless/ath/wcn36xx/smd.c
+@@ -1449,7 +1449,18 @@ static int wcn36xx_smd_config_sta_v1(struct wcn36xx *wcn,
+ 	struct wcn36xx_hal_config_sta_req_msg_v1 msg_body;
+ 	struct wcn36xx_hal_config_sta_params_v1 *sta_params;
+ 
+-	if (wcn->rf_id == RF_IRIS_WCN3680) {
++	/*
++	 * Some WCN3680 firmwares (e.g. Prima-derived stock builds like API
++	 * 1.5.1.2 on the Moto G5/G5s Plus) advertise the WCN3680 rf_id but
++	 * do NOT actually grant DOT11AC (VHT) in the feature-caps exchange
++	 * (see wcn36xx_smd_feature_caps_exchange()) — they reject the full
++	 * VHT-sized V1 struct with HAL MEM_FAIL (5). Trust the capability
++	 * the firmware actually granted instead of assuming every WCN3680
++	 * supports VHT, and fall back to the same NOVHT-truncated V1
++	 * layout already used for non-3680 chips.
++	 */
++	if (wcn->rf_id == RF_IRIS_WCN3680 &&
++	    wcn36xx_firmware_get_feat_caps(wcn->fw_feat_caps, DOT11AC)) {
+ 		INIT_HAL_MSG_V1(msg_body, WCN36XX_HAL_CONFIG_STA_REQ);
+ 	} else {
+ 		INIT_HAL_MSG(msg_body, WCN36XX_HAL_CONFIG_STA_REQ);
+@@ -1628,7 +1639,12 @@ static int wcn36xx_smd_config_bss_v1(struct wcn36xx *wcn,
+ 	if (!msg_body)
+ 		return -ENOMEM;
+ 
+-	if (wcn->rf_id == RF_IRIS_WCN3680) {
++	/* See the matching comment in wcn36xx_smd_config_sta_v1(): trust the
++	 * firmware-granted DOT11AC capability instead of assuming every
++	 * WCN3680 rf_id supports VHT.
++	 */
++	if (wcn->rf_id == RF_IRIS_WCN3680 &&
++	    wcn36xx_firmware_get_feat_caps(wcn->fw_feat_caps, DOT11AC)) {
+ 		INIT_HAL_MSG_V1((*msg_body), WCN36XX_HAL_CONFIG_BSS_REQ);
+ 	} else {
+ 		INIT_HAL_MSG((*msg_body), WCN36XX_HAL_CONFIG_BSS_REQ);

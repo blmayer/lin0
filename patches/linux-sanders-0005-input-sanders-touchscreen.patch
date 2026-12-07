@@ -1,0 +1,149 @@
+Subject: [PATCH] Input: rmi4 F01/F12 and edt-ft5x06 fixes for sanders
+
+Touchscreen fixes carried from the 7.2 sanders tree.
+
+---
+diff --git a/drivers/input/rmi4/rmi_f01.c b/drivers/input/rmi4/rmi_f01.c
+index 47be64284..be9623d04 100644
+--- a/drivers/input/rmi4/rmi_f01.c
++++ b/drivers/input/rmi4/rmi_f01.c
+@@ -560,10 +560,9 @@ static int rmi_f01_probe(struct rmi_function *fn)
+ 	}
+ 
+ 	if (RMI_F01_STATUS_UNCONFIGURED(device_status)) {
+-		dev_err(&fn->dev,
+-			"Device was reset during configuration process, status: %#02x!\n",
++		dev_warn(&fn->dev,
++			"Device status unconfigured (status: %#02x), continuing anyway\n",
+ 			RMI_F01_STATUS_CODE(device_status));
+-		return -EINVAL;
+ 	}
+ 
+ 	dev_set_drvdata(&fn->dev, f01);
+diff --git a/drivers/input/rmi4/rmi_f12.c b/drivers/input/rmi4/rmi_f12.c
+index 841884d96..365579c22 100644
+--- a/drivers/input/rmi4/rmi_f12.c
++++ b/drivers/input/rmi4/rmi_f12.c
+@@ -377,6 +377,41 @@ static int rmi_f12_config(struct rmi_function *fn)
+ 	return 0;
+ }
+ 
++static void rmi_f12_set_hardcoded_desc(struct rmi_function *fn, struct f12_data *f12)
++{
++	struct rmi_2d_sensor *sensor = &f12->sensor;
++	struct rmi_register_desc_item *reg_desc;
++
++	/* We have no f12->data_reg_desc, so the pkt_size is 0, override it with
++	 * a somewhat sensible default (this corresponds to 10 fingers).
++	 */
++	sensor->pkt_size = 88;
++
++	/*
++	 * There are no register descriptors to get these values from.
++	 * We set them to high values to either be overwritten by the clip
++	 * properties from devicetree, or to just not get in the way.
++	 */
++	sensor->max_x = 65535;
++	sensor->max_y = 65535;
++
++	/*
++	 * Create the Data1 register descriptor so that touch events
++	 * can work properly.
++	 */
++	reg_desc = devm_kcalloc(&fn->dev, 1,
++			sizeof(struct rmi_register_desc_item), GFP_KERNEL);
++	reg_desc->reg = 1;
++	reg_desc->reg_size = 80;
++	reg_desc->num_subpackets = 10;
++
++	f12->data1 = reg_desc;
++	f12->data1_offset = 0;
++	sensor->nbr_fingers = reg_desc->num_subpackets;
++	sensor->report_abs = 1;
++	sensor->attn_size += reg_desc->reg_size;
++}
++
+ static int rmi_f12_probe(struct rmi_function *fn)
+ {
+ 	struct f12_data *f12;
+@@ -392,6 +427,7 @@ static int rmi_f12_probe(struct rmi_function *fn)
+ 	size_t pkt_size;
+ 	int irq_mask_size;
+ 	int i;
++	bool hardcoded_desc_quirk = false;
+ 
+ 	rmi_dbg(RMI_DEBUG_FN, &fn->dev, "%s\n", __func__);
+ 
+@@ -406,9 +442,9 @@ static int rmi_f12_probe(struct rmi_function *fn)
+ 	++query_addr;
+ 
+ 	if (!(buf & BIT(0))) {
+-		dev_err(&fn->dev,
+-			"Behavior of F12 without register descriptors is undefined.\n");
+-		return -ENODEV;
++		dev_info(&fn->dev,
++			"No register descriptors defined for F12, using fallback\n");
++		hardcoded_desc_quirk = true;
+ 	}
+ 
+ 	f12 = devm_kzalloc(&fn->dev, struct_size(f12, irq_mask, irq_mask_size * 2),
+@@ -429,6 +465,29 @@ static int rmi_f12_probe(struct rmi_function *fn)
+ 		f12->sensor_pdata = pdata->sensor_pdata;
+ 	}
+ 
++	if (hardcoded_desc_quirk) {
++		rmi_f12_set_hardcoded_desc(fn, f12);
++
++		sensor = &f12->sensor;
++		sensor->fn = fn;
++		f12->data_addr = fn->fd.data_base_addr;
++		sensor->axis_align = f12->sensor_pdata.axis_align;
++		sensor->x_mm = f12->sensor_pdata.x_mm;
++		sensor->y_mm = f12->sensor_pdata.y_mm;
++		sensor->dribble = f12->sensor_pdata.dribble;
++
++		if (sensor->sensor_type == rmi_sensor_default)
++			sensor->sensor_type = f12->sensor_pdata.sensor_type;
++
++		sensor->data_pkt = devm_kmalloc(&fn->dev, sensor->pkt_size, GFP_KERNEL);
++		if (!sensor->data_pkt)
++			return -ENOMEM;
++
++		dev_set_drvdata(&fn->dev, f12);
++
++		goto skip_register_desc;
++	}
++
+ 	ret = rmi_f12_read_register_descs(fn, f12, query_addr);
+ 	if (ret)
+ 		return ret;
+@@ -529,6 +588,7 @@ static int rmi_f12_probe(struct rmi_function *fn)
+ 		data_offset += item->reg_size;
+ 	}
+ 
++skip_register_desc:
+ 	/* allocate the in-kernel tracking buffers */
+ 	sensor->tracking_pos = devm_kcalloc(&fn->dev, sensor->nbr_fingers,
+ 					    sizeof(*sensor->tracking_pos),
+diff --git a/drivers/input/touchscreen/edt-ft5x06.c b/drivers/input/touchscreen/edt-ft5x06.c
+index 422b723a0..825e2ac9d 100644
+--- a/drivers/input/touchscreen/edt-ft5x06.c
++++ b/drivers/input/touchscreen/edt-ft5x06.c
+@@ -1254,8 +1254,15 @@ static int edt_ft5x06_ts_probe(struct i2c_client *client)
+ 
+ 	error = edt_ft5x06_ts_identify(client, tsdata);
+ 	if (error) {
+-		dev_err(&client->dev, "touchscreen probe failed\n");
+-		return error;
++		/* HACK sanders: Moto G5s Plus Focaltech FT5436 nao expoe
++		 * o nome no registrador 0xBB que o driver mainline le. Em
++		 * vez de falhar o probe, assume defaults de Generic M09. */
++		dev_warn(&client->dev,
++			"identify failed (%d), assuming generic ft5x06\n",
++			error);
++		tsdata->version = EDT_M09;
++		strscpy(tsdata->name, "ft5436-sanders", EDT_NAME_LEN);
++		strscpy(tsdata->fw_version, "unknown", EDT_NAME_LEN);
+ 	}
+ 
+ 	/*
