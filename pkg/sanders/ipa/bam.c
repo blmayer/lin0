@@ -31,6 +31,12 @@
 static void bam_rx_free(void);
 static int bam_arm_rx_pipe(struct ipa_dma *bam, u32 channel_id);
 void ipa_mark(const char *msg);
+
+/* How many RX buffers per open to hex-dump to the kernel log. */
+static unsigned int bam_rx_log = 4;
+module_param_named(rx_log, bam_rx_log, uint, 0644);
+MODULE_PARM_DESC(rx_log, "RX buffers to hex-dump per open");
+
 void ipa_mark_routes_dev(struct net_device *netdev);
 
 /**
@@ -762,7 +768,7 @@ static void bam_rx_deliver(struct bam_rx_state *rx, u8 *buf, u32 desc_len)
 	u8 qmap[4];
 	static bool routes_marked;
 
-	if (rx->delivered < 4) {
+	if (rx->delivered < READ_ONCE(bam_rx_log)) {
 		char hex[80 * 2 + 1];
 		char note[320];
 		u32 n, i;

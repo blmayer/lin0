@@ -517,11 +517,16 @@ static int dpm_hw_only(uint8_t *body, uint32_t iface, uint32_t rx, uint32_t tx)
 	uint8_t elem[32];
 	int e = 0;
 
+	/* dpm_hw_data_port_info: ep_id, consumer_pipe_num, producer_pipe_num.
+	 * Downstream rmnet_ipa RMNET_IOCTL_GET_EP_PAIR gives consumer =
+	 * APPS_LAN_WAN_PROD (tx, 4) and producer = APPS_WAN_CONS (rx, 5).
+	 * This used to send rx first, the pipes swapped.
+	 */
 	elem[e++] = 1;
 	e += put_u32_raw(elem + e, EP_EMBEDDED);
 	e += put_u32_raw(elem + e, iface);
-	e += put_u32_raw(elem + e, rx);
 	e += put_u32_raw(elem + e, tx);
+	e += put_u32_raw(elem + e, rx);
 	return put_tlv(body, 0x11, elem, e);
 }
 
@@ -975,7 +980,7 @@ int main(void)
 {
 	uint32_t wds_node = 0, wds_port = 0, wda_node = 0, wda_port = 0;
 	uint32_t dpm_node = 0, dpm_port = 0;
-	uint32_t rx = 5, tx = 4, iface = 0, opened = 0;
+	uint32_t rx = 5, tx = 4, iface = 0, opened = 0, agg = 0;
 	uint32_t candidates[4];
 	int nc = 0, c, dpm_ok = 0;
 	uint8_t body[256];
@@ -987,6 +992,8 @@ int main(void)
 	struct ep_info ep;
 
 	setvbuf(stdout, NULL, _IOLBF, 0);
+	if (getenv("QMI_AGG"))
+		agg = (uint32_t)strtoul(getenv("QMI_AGG"), NULL, 0);
 	printf("ipv6-only apn %s mux %u\n", apn, MUX_ID);
 	if (!read_u32_file("/sys/class/net/rmnet_ipa0/device/modem/rx_endpoint_id", &rx))
 		printf("rx endpoint %u\n", rx);
@@ -1053,12 +1060,15 @@ int main(void)
 			/* Aggregation off. QMAP and QMAP v3 both made the
 			 * modem reset the SoC a few seconds after the bearer.
 			 */
-			n += put_u32(body + n, 0x12, 0);
-			n += put_u32(body + n, 0x13, 0);
+			/* QMI_AGG=5 selects QMAP for uplink and downlink,
+			 * as stock rmnet over IPA uses. Default 0 (none).
+			 */
+			n += put_u32(body + n, 0x12, agg);
+			n += put_u32(body + n, 0x13, agg);
 			n += put_tlv(body + n, 0x17, &ep, sizeof(ep));
 			snprintf(label, sizeof(label),
-				 "set-data-format raw-ip no-aggregation iface %u",
-				 iface);
+				 "set-data-format raw-ip aggregation %u iface %u",
+				 agg, iface);
 			call(sock, wda_node, wda_port, &txn, WDA_SET_FMT,
 			     body, n, reply, sizeof(reply), 8, label);
 		}

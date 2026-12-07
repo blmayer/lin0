@@ -86,12 +86,20 @@
 
 #define QMI_INIT_DRIVER_TIMEOUT		60000	/* A minute in milliseconds */
 
+/* Address of the modem client that sent INDICATION_REGISTER to our
+ * server. Downstream sends the indication on that connection
+ * (curr_conn), not to the modem's own IPA server address.
+ */
+static struct sockaddr_qrtr ipa_ind_sq;
+static bool ipa_ind_sq_valid;
+
 /* Send an INIT_COMPLETE indication message to the modem */
 static void ipa_server_init_complete(struct ipa_qmi *ipa_qmi)
 {
 	struct ipa *ipa = container_of(ipa_qmi, struct ipa, qmi);
 	struct qmi_handle *qmi = &ipa_qmi->server_handle;
-	struct sockaddr_qrtr *sq = &ipa_qmi->modem_sq;
+	struct sockaddr_qrtr *sq = ipa_ind_sq_valid ? &ipa_ind_sq :
+				   &ipa_qmi->modem_sq;
 	struct ipa_init_complete_ind ind = { };
 	int ret;
 
@@ -101,11 +109,15 @@ static void ipa_server_init_complete(struct ipa_qmi *ipa_qmi)
 	ret = qmi_send_indication(qmi, sq, IPA_QMI_INIT_COMPLETE,
 				   IPA_QMI_INIT_COMPLETE_IND_SZ,
 				   ipa_init_complete_ind_ei, &ind);
-	if (ret)
+	if (ret) {
 		dev_err(&ipa->pdev->dev,
 			"error %d sending init complete indication\n", ret);
-	else
+	} else {
 		ipa_qmi->indication_sent = true;
+		dev_info(&ipa->pdev->dev,
+			 "INIT_COMPLETE indication sent to %u:%u\n",
+			 sq->sq_node, sq->sq_port);
+	}
 }
 
 /* If requested (and not already sent) send the INIT_COMPLETE indication */
@@ -203,6 +215,10 @@ static void ipa_server_indication_register(struct qmi_handle *qmi,
 				IPA_QMI_INDICATION_REGISTER_RSP_SZ,
 				ipa_indication_register_rsp_ei, &rsp);
 	if (!ret) {
+		ipa_ind_sq = *sq;
+		ipa_ind_sq_valid = true;
+		dev_info(&ipa->pdev->dev, "INDICATION_REGISTER from %u:%u\n",
+			 sq->sq_node, sq->sq_port);
 		ipa_qmi->indication_requested = true;
 		ipa_qmi_ready(ipa_qmi);		/* We might be ready now */
 	} else {
@@ -673,7 +689,14 @@ static void ipa_client_init_driver_work(struct work_struct *work)
 			 * again. initial_boot is cleared first so ready()
 			 * does not wait for an indication this boot skips.
 			 */
-			if (ssr && ipa->version <= IPA_VERSION_2_6L)
+			/* Downstream v2 (ipa_qmi_service.c) sends
+			 * MASTER_DRIVER_INIT_COMPLETE once INIT_MODEM_DRIVER
+			 * is answered and the modem registered for
+			 * indications; it does not wait for the uC. Waiting
+			 * here meant it was never sent on a cold boot, and
+			 * the modem kept its consumer pipe 8 suspended.
+			 */
+			if (ipa->version <= IPA_VERSION_2_6L)
 				ipa_qmi->uc_ready = true;
 			ipa_qmi->initial_boot = false;
 			ipa_qmi_ready(ipa_qmi);

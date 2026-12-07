@@ -140,6 +140,14 @@ MODULE_PARM_DESC(wan_caf, "Program pipe 5 like CAF APPS_WAN_CONS (aggregation + 
 
 static bool ipa_wan_cons_done;
 
+/* 1 (default): keep pipe 4 STATUS/AGGR/CFG at 0 on every transmit, as
+ * before. 0: leave them, e.g. to turn on pipe 4 status with reg_poke.
+ * /sys/module/ipa/parameters/tx_quiet
+ */
+static bool ipa_tx_quiet = true;
+module_param_named(tx_quiet, ipa_tx_quiet, bool, 0644);
+MODULE_PARM_DESC(tx_quiet, "Clear pipe 4 STATUS/AGGR/CFG on every transmit");
+
 /* Experiment: -1 (default) leaves pipe 4 in BASIC mode (filter, route,
  * header insertion). 0..19 puts pipe 4 in DMA mode to that pipe, which
  * skips all rule and header fetches. Applied on the next transmit.
@@ -686,7 +694,8 @@ void ipa_wan_path(struct ipa *ipa)
 	if (!tx)
 		return;
 	ep = tx->endpoint_id;
-	ipa_wan_quiet(ipa, ep);
+	if (READ_ONCE(ipa_tx_quiet))
+		ipa_wan_quiet(ipa, ep);
 	hdr = ipa_header_size_encoded(ipa->version, 4);
 	hdr |= HDR_OFST_METADATA_VALID_FMASK;
 	hdr |= ipa_metadata_offset_encoded(ipa->version, 0);
