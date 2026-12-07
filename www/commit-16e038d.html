@@ -1,0 +1,1809 @@
+<!DOCTYPE html>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>lin0 16e038d</title>
+<meta name="color-scheme" content="light dark">
+<link rel=icon href=data:,>
+<style>pre{width:52ch;margin:2ch auto;white-space:pre-wrap}a{color:#ff00ff}</style>
+<pre>
+<a href=index.html>lin0</a> / <b>commit</b>
+
+<a href=log.html>log</a> | <a href=tree.html>tree</a> | <a href=refs.html>refs</a>
+
+commit 16e038d
+parent <a href=commit-4d404e6.html>4d404e6</a> 
+author Brian Mayer &lt;bleemayer@gmail.com&gt;
+date   2026-12-07T19:46:20-03:00
+
+    sanders: kernel 7.3 patch series, status page, qmi-wds6 fixes.
+
+    patches/linux-sanders-*.patch now apply to msm8953-mainline
+    (barni2000/7.3/develop), which brings the ipa2-lite IPA v2.6L driver:
+    - 0001 sanders dts: modem via &amp;mpss and the dtsi ipa@7900000; WLED as on
+      the working 7.2 dtb; LAB/IBB always on, so the screen no longer goes
+      dark when the unused-regulator cleanup runs; USB2 PHY quirks on the
+      flattened &amp;usb3.
+    - 0002 net: qrtr: ns: retry announcements on -EAGAIN. 7.3 moved the
+      HELLO handshake into the core and announce_servers() could lose the
+      race, so the modem never saw the AP's IPA service and its watchdog
+      fired ~40 s after boot.
+    - 0003-0006 the display, touchscreen and wcn36xx fixes from the 7.2
+      tree (sanders panel drivers replace the generated potter ones).
+    
+    pkg/sanders/panel-status is the status screen script, now showing the
+    kernel release. qmi-wds6 sends WDS Bind Subscription and logs the DPM
+    pipes from the modem's side.
+    
+    Co-Authored-By: Claude Opus 5.5 &lt;noreply@anthropic.com&gt;
+
+<a href=tree-16e038d.html>tree</a>
+
+<b>diff</b>
+
+diff --git a/patches/linux-sanders-0001-arm64-dts-qcom-add-moto-g5s-plus.patch b/patches/linux-sanders-0001-arm64-dts-qcom-add-moto-g5s-plus.patch
+new file mode 100644
+index 0000000..19d0acc
+--- /dev/null
++++ b/patches/linux-sanders-0001-arm64-dts-qcom-add-moto-g5s-plus.patch
+@@ -0,0 +1,676 @@
++Subject: [PATCH] arm64: dts: qcom: add Motorola Moto G5S Plus (sanders)
++
++Board dts for msm8953-mainline 7.3 (barni2000/7.3/develop). Modem via
++&amp;mpss and the dtsi's ipa@7900000 (ipa2-lite); WLED as on the working 7.2
++dtb; LAB/IBB always on so the unused-regulator cleanup does not cut the
++panel; USB2 PHY suspend quirks for gadget IN transfers.
++
++---
++diff --git a/arch/arm64/boot/dts/qcom/Makefile b/arch/arm64/boot/dts/qcom/Makefile
++index 61f6a49a4..47db5f49a 100644
++--- a/arch/arm64/boot/dts/qcom/Makefile
+++++ b/arch/arm64/boot/dts/qcom/Makefile
++@@ -126,6 +126,7 @@ dtb-$(CONFIG_ARCH_QCOM)	+= msm8953-flipkart-rimob.dtb
++ dtb-$(CONFIG_ARCH_QCOM)	+= msm8953-huawei-milan.dtb
++ dtb-$(CONFIG_ARCH_QCOM)	+= msm8953-lenovo-kuntao.dtb
++ dtb-$(CONFIG_ARCH_QCOM)	+= msm8953-motorola-potter.dtb
+++dtb-$(CONFIG_ARCH_QCOM)	+= msm8953-motorola-sanders.dtb
++ dtb-$(CONFIG_ARCH_QCOM)	+= msm8953-xiaomi-daisy.dtb
++ dtb-$(CONFIG_ARCH_QCOM)	+= msm8953-xiaomi-mido.dtb
++ dtb-$(CONFIG_ARCH_QCOM)	+= msm8953-xiaomi-markw.dtb
++diff --git a/arch/arm64/boot/dts/qcom/msm8953-motorola-sanders.dts b/arch/arm64/boot/dts/qcom/msm8953-motorola-sanders.dts
++new file mode 100644
++index 000000000..1f8c7dde0
++--- /dev/null
+++++ b/arch/arm64/boot/dts/qcom/msm8953-motorola-sanders.dts
++@@ -0,0 +1,650 @@
+++// SPDX-License-Identifier: BSD-3-Clause
+++/*
+++ * Copyright (c) 2026, Brian Mayer &lt;bleemayer@gmail.com&gt;
+++ *
+++ * Motorola Moto G5s Plus (sanders), MSM8953 / PM8953 / PMI8950.
+++ * Same SoC and PMIC set as the Moto G5 Plus (potter). The panel is a
+++ * 1080x1920 Tianma TL052VDXP02 or BOE BS052FHM-A00-6C01; lk2nd selects
+++ * the compatible from the bootloader panel id.
+++ */
+++/dts-v1/;
+++
+++#include "msm8953.dtsi"
+++#include "pm8953.dtsi"
+++#include "pmi8950.dtsi"
+++
+++/delete-node/ &amp;cont_splash_mem;
+++/delete-node/ &amp;qseecom_mem;
+++
+++/ {
+++	model = "Motorola Moto G5s Plus";
+++	compatible = "motorola,sanders", "qcom,msm8953";
+++	chassis-type = "handset";
+++	qcom,msm-id = &lt;293 0&gt;;
+++	/* lk2nd matches one of the six sanders board-id pairs. */
+++	qcom,board-id = &lt;0x4B 0x8100&gt;,
+++			&lt;0x4B 0x8200&gt;,
+++			&lt;0x4B 0x8300&gt;,
+++			&lt;0x4B 0x83B0&gt;,
+++			&lt;0x4B 0x8400&gt;,
+++			&lt;0x4C 0x8400&gt;;
+++
+++	chosen {
+++		#address-cells = &lt;2&gt;;
+++		#size-cells = &lt;2&gt;;
+++		ranges;
+++
+++		framebuffer@90001000 {
+++			compatible = "simple-framebuffer";
+++			/* Same size as cont_splash_mem. simplefb maps the whole reg. */
+++			reg = &lt;0 0x90001000 0 (1080 * 1920 * 3)&gt;;
+++
+++			width = &lt;1080&gt;;
+++			height = &lt;1920&gt;;
+++			stride = &lt;(1080 * 3)&gt;;
+++			format = "r8g8b8";
+++
+++			power-domains = &lt;&amp;gcc MDSS_GDSC&gt;;
+++
+++			clocks = &lt;&amp;gcc GCC_MDSS_AHB_CLK&gt;,
+++				 &lt;&amp;gcc GCC_MDSS_AXI_CLK&gt;,
+++				 &lt;&amp;gcc GCC_MDSS_VSYNC_CLK&gt;,
+++				 &lt;&amp;gcc GCC_MDSS_MDP_CLK&gt;,
+++				 &lt;&amp;gcc GCC_MDSS_BYTE0_CLK&gt;,
+++				 &lt;&amp;gcc GCC_MDSS_PCLK0_CLK&gt;,
+++				 &lt;&amp;gcc GCC_MDSS_ESC0_CLK&gt;;
+++		};
+++	};
+++
+++	gpio-keys {
+++		compatible = "gpio-keys";
+++
+++		pinctrl-names = "default";
+++		pinctrl-0 = &lt;&amp;gpio_key_default&gt;;
+++
+++		key-volume-up {
+++			label = "Volume Up";
+++			gpios = &lt;&amp;tlmm 85 GPIO_ACTIVE_LOW&gt;;
+++			linux,code = &lt;KEY_VOLUMEUP&gt;;
+++		};
+++	};
+++	reserved-memory {
+++		qseecom_mem: qseecom@84300000 {
+++			reg = &lt;0x0 0x84300000 0x0 0x2000000&gt;;
+++			no-map;
+++		};
+++
+++		cont_splash_mem: cont-splash@90001000 {
+++			reg = &lt;0x0 0x90001000 0x0 (1080 * 1920 * 3)&gt;;
+++			no-map;
+++		};
+++
+++		reserved@aefd2000 {
+++			reg = &lt;0x0 0xaefd2000 0x0 0x2e000&gt;;
+++			no-map;
+++		};
+++
+++		reserved@eefe4000 {
+++			reg = &lt;0x0 0xeefe4000 0x0 0x1c000&gt;;
+++			no-map;
+++		};
+++
+++		ramoops@ef000000 {
+++			compatible = "ramoops";
+++			reg = &lt;0x0 0xef000000 0x0 0x80000&gt;;
+++			console-size = &lt;0x40000&gt;;
+++			ftrace-size = &lt;0&gt;;
+++			record-size = &lt;0x3f800&gt;;
+++			pmsg-size = &lt;0x800&gt;;
+++		};
+++	};
+++
+++	vph_pwr: vph-pwr-regulator {
+++		compatible = "regulator-fixed";
+++		regulator-name = "vph_pwr";
+++		regulator-always-on;
+++		regulator-boot-on;
+++	};
+++
+++	/* Design values from the stock DTB. No mainline charger driver yet. */
+++	battery: battery {
+++		compatible = "simple-battery";
+++		charge-full-design-microamp-hours = &lt;3038000&gt;;
+++		voltage-min-design-microvolt = &lt;3400000&gt;;
+++		voltage-max-design-microvolt = &lt;4400000&gt;;
+++		constant-charge-current-max-microamp = &lt;1000000&gt;;
+++	};
+++};
+++
+++
+++
+++&amp;gpu {
+++	/* The SoC node defaults to disabled. */
+++	status = "okay";
+++};
+++
+++&amp;zap_shader_region {
+++	/* 0x81800000 overlaps kernel text on this memory map. */
+++	reg = &lt;0x0 0x92100000 0x0 0x2000&gt;;
+++};
+++
+++&amp;gpu_zap_shader {
+++	/* Per-device path, same layout as potter. */
+++	firmware-name = "qcom/msm8953/motorola/sanders/a506_zap.mdt";
+++};
+++
+++&amp;hsusb_phy {
+++	vdd-supply = &lt;&amp;pm8953_l3&gt;;
+++	vdda-pll-supply = &lt;&amp;pm8953_l7&gt;;
+++	vdda-phy-dpdm-supply = &lt;&amp;pm8953_l13&gt;;
+++
+++	status = "okay";
+++};
+++
+++&amp;i2c_3 {
+++	status = "okay";
+++	clock-frequency = &lt;400000&gt;;
+++
+++	/* PIO. The mainline DMA path faults on this controller. */
+++	/delete-property/ dmas;
+++	/delete-property/ dma-names;
+++
+++	/* Focaltech FT5436 is on this bus on some units. Left disabled:
+++	 * the Synaptics controller below owns GPIO 65. */
+++	touchscreen@38 {
+++		reg = &lt;0x38&gt;;
+++		compatible = "focaltech,ft5426";
+++		status = "disabled";
+++
+++		interrupt-parent = &lt;&amp;tlmm&gt;;
+++		interrupts = &lt;65 IRQ_TYPE_EDGE_FALLING&gt;;
+++
+++		vcc-supply = &lt;&amp;pm8953_l10&gt;;
+++		iovcc-supply = &lt;&amp;pm8953_l5&gt;;
+++
+++		touchscreen-size-x = &lt;1080&gt;;
+++		touchscreen-size-y = &lt;1920&gt;;
+++	};
+++
+++	/* Synaptics RMI4. Reset is the GPIO 64 hog, IRQ is GPIO 65. */
+++	touchscreen@20 {
+++		compatible = "syna,rmi4-i2c";
+++		reg = &lt;0x20&gt;;
+++		status = "okay";
+++
+++		interrupt-parent = &lt;&amp;tlmm&gt;;
+++		interrupts = &lt;65 IRQ_TYPE_EDGE_FALLING&gt;;
+++
+++		syna,startup-delay-ms = &lt;100&gt;;
+++		vdd-supply = &lt;&amp;pm8953_l10&gt;;
+++		vio-supply = &lt;&amp;pm8953_l5&gt;;
+++
+++		#address-cells = &lt;1&gt;;
+++		#size-cells = &lt;0&gt;;
+++
+++		rmi4-f01@1 {
+++			reg = &lt;0x1&gt;;
+++			syna,nosleep-mode = &lt;1&gt;;
+++		};
+++
+++		rmi4-f12@12 {
+++			reg = &lt;0x12&gt;;
+++			syna,sensor-type = &lt;1&gt;;
+++			syna,clip-x-high = &lt;1080&gt;;
+++			syna,clip-y-high = &lt;1920&gt;;
+++			touchscreen-size-x = &lt;1080&gt;;
+++			touchscreen-size-y = &lt;1920&gt;;
+++		};
+++	};
+++};
+++
+++/* LiteON LTR559 ambient light and proximity. IMU devices are on the SSC. */
+++&amp;i2c_7 {
+++	status = "okay";
+++	clock-frequency = &lt;400000&gt;;
+++
+++	light-sensor@23 {
+++		compatible = "liteon,ltr559";
+++		reg = &lt;0x23&gt;;
+++
+++		vdd-supply = &lt;&amp;pm8953_l10&gt;;
+++		vddio-supply = &lt;&amp;pm8953_l6&gt;;
+++
+++		interrupt-parent = &lt;&amp;tlmm&gt;;
+++		interrupts = &lt;86 IRQ_TYPE_EDGE_FALLING&gt;;
+++
+++		proximity-near-level = &lt;75&gt;;
+++	};
+++};
+++
+++&amp;pm8953_resin {
+++	linux,code = &lt;KEY_VOLUMEDOWN&gt;;
+++	status = "okay";
+++};
+++
+++/* Values from the dtb that drives the backlight on 7.2. */
+++&amp;pmi8950_wled {
+++	default-brightness = &lt;512&gt;;
+++	qcom,ovp-millivolt = &lt;29500&gt;;
+++	qcom,current-limit-microamp = &lt;25000&gt;;
+++	qcom,num-strings = &lt;2&gt;;
+++	qcom,cabc;
+++	label = "backlight";
+++	status = "okay";
+++};
+++
+++/* Panel supplies. No panel driver binds (msm.modeset=0), so without
+++ * always-on the unused-regulator cleanup turns IBB off ~30 s after boot
+++ * and the screen goes dark.
+++ */
+++&amp;lab {
+++	regulator-always-on;
+++};
+++
+++&amp;ibb {
+++	regulator-always-on;
+++};
+++
+++&amp;rpm_requests {
+++	regulators {
+++		compatible = "qcom,rpm-pm8953-regulators";
+++		vdd_s1-supply = &lt;&amp;vph_pwr&gt;;
+++		vdd_s2-supply = &lt;&amp;vph_pwr&gt;;
+++		vdd_s3-supply = &lt;&amp;vph_pwr&gt;;
+++		vdd_s4-supply = &lt;&amp;vph_pwr&gt;;
+++		vdd_s5-supply = &lt;&amp;vph_pwr&gt;;
+++		vdd_s6-supply = &lt;&amp;vph_pwr&gt;;
+++		vdd_s7-supply = &lt;&amp;vph_pwr&gt;;
+++		vdd_l1-supply = &lt;&amp;pm8953_s3&gt;;
+++		vdd_l2_l3-supply = &lt;&amp;pm8953_s3&gt;;
+++		vdd_l4_l5_l6_l7_l16_l19-supply = &lt;&amp;pm8953_s4&gt;;
+++		vdd_l8_l11_l12_l13_l14_l15-supply = &lt;&amp;vph_pwr&gt;;
+++		vdd_l9_l10_l17_l18_l22-supply = &lt;&amp;vph_pwr&gt;;
+++
+++		pm8953_s1: s1 {
+++			regulator-min-microvolt = &lt;863000&gt;;
+++			regulator-max-microvolt = &lt;1152000&gt;;
+++		};
+++
+++		pm8953_s3: s3 {
+++			regulator-min-microvolt = &lt;1224000&gt;;
+++			regulator-max-microvolt = &lt;1224000&gt;;
+++		};
+++
+++		pm8953_s4: s4 {
+++			regulator-min-microvolt = &lt;1896000&gt;;
+++			regulator-max-microvolt = &lt;2048000&gt;;
+++		};
+++
+++		pm8953_l1: l1 {
+++			regulator-min-microvolt = &lt;1000000&gt;;
+++			regulator-max-microvolt = &lt;1100000&gt;;
+++		};
+++
+++		pm8953_l2: l2 {
+++			regulator-min-microvolt = &lt;1000000&gt;;
+++			regulator-max-microvolt = &lt;1000000&gt;;
+++		};
+++
+++		pm8953_l3: l3 {
+++			regulator-min-microvolt = &lt;925000&gt;;
+++			regulator-max-microvolt = &lt;925000&gt;;
+++			regulator-allow-set-load;
+++		};
+++
+++		pm8953_l5: l5 {
+++			regulator-min-microvolt = &lt;1800000&gt;;
+++			regulator-max-microvolt = &lt;1800000&gt;;
+++		};
+++
+++		pm8953_l6: l6 {
+++			regulator-min-microvolt = &lt;1800000&gt;;
+++			regulator-max-microvolt = &lt;1800000&gt;;
+++			regulator-always-on;
+++		};
+++
+++		pm8953_l7: l7 {
+++			regulator-min-microvolt = &lt;1800000&gt;;
+++			regulator-max-microvolt = &lt;1900000&gt;;
+++		};
+++
+++		pm8953_l8: l8 {
+++			regulator-min-microvolt = &lt;2900000&gt;;
+++			regulator-max-microvolt = &lt;2900000&gt;;
+++		};
+++
+++		pm8953_l9: l9 {
+++			regulator-min-microvolt = &lt;3000000&gt;;
+++			regulator-max-microvolt = &lt;3300000&gt;;
+++		};
+++
+++		pm8953_l10: l10 {
+++			/* Touchscreen VDD. Kept on. */
+++			regulator-min-microvolt = &lt;2850000&gt;;
+++			regulator-max-microvolt = &lt;2850000&gt;;
+++			regulator-always-on;
+++		};
+++
+++		pm8953_l11: l11 {
+++			regulator-min-microvolt = &lt;2800000&gt;;
+++			regulator-max-microvolt = &lt;3000000&gt;;
+++		};
+++
+++		pm8953_l12: l12 {
+++			regulator-min-microvolt = &lt;1800000&gt;;
+++			regulator-max-microvolt = &lt;3000000&gt;;
+++		};
+++
+++		pm8953_l13: l13 {
+++			regulator-min-microvolt = &lt;3075000&gt;;
+++			regulator-max-microvolt = &lt;3125000&gt;;
+++		};
+++
+++		pm8953_l15: l15 {
+++			regulator-min-microvolt = &lt;1800000&gt;;
+++			regulator-max-microvolt = &lt;1800000&gt;;
+++		};
+++
+++		pm8953_l16: l16 {
+++			regulator-min-microvolt = &lt;1800000&gt;;
+++			regulator-max-microvolt = &lt;1800000&gt;;
+++		};
+++
+++		pm8953_l17: l17 {
+++			regulator-min-microvolt = &lt;2800000&gt;;
+++			regulator-max-microvolt = &lt;3000000&gt;;
+++		};
+++
+++		pm8953_l19: l19 {
+++			regulator-min-microvolt = &lt;1200000&gt;;
+++			regulator-max-microvolt = &lt;1350000&gt;;
+++		};
+++
+++		pm8953_l22: l22 {
+++			regulator-always-on;
+++			regulator-min-microvolt = &lt;2800000&gt;;
+++			regulator-max-microvolt = &lt;2850000&gt;;
+++		};
+++
+++		pm8953_l23: l23 {
+++			regulator-min-microvolt = &lt;975000&gt;;
+++			regulator-max-microvolt = &lt;1225000&gt;;
+++		};
+++	};
+++};
+++
+++&amp;sdhc_1 {
+++	vmmc-supply = &lt;&amp;pm8953_l8&gt;;
+++	vqmmc-supply = &lt;&amp;pm8953_l5&gt;;
+++
+++	status = "okay";
+++};
+++
+++&amp;sdhc_2 {
+++	vmmc-supply = &lt;&amp;pm8953_l11&gt;;
+++	vqmmc-supply = &lt;&amp;pm8953_l12&gt;;
+++
+++	cd-gpios = &lt;&amp;tlmm 133 GPIO_ACTIVE_LOW&gt;;
+++
+++	pinctrl-names = "default", "sleep";
+++	pinctrl-0 = &lt;&amp;sdc2_clk_on &amp;sdc2_cmd_on &amp;sdc2_data_on &amp;sdc2_cd_off&gt;;
+++	pinctrl-1 = &lt;&amp;sdc2_clk_off &amp;sdc2_cmd_off &amp;sdc2_data_off &amp;sdc2_cd_off&gt;;
+++
+++	status = "okay";
+++};
+++
+++&amp;tlmm {
+++	gpio-reserved-ranges = &lt;1 2&gt;, &lt;96 4&gt;, &lt;111 1&gt;, &lt;126 1&gt;;
+++
+++	/* Hold the touchscreen out of reset. */
+++	ts-reset-hog {
+++		gpio-hog;
+++		gpios = &lt;64 GPIO_ACTIVE_HIGH&gt;;
+++		output-high;
+++		line-name = "touchscreen-reset";
+++	};
+++
+++	ts_reset: ts-reset-state {
+++		pins = "gpio64";
+++		function = "gpio";
+++		drive-strength = &lt;2&gt;;
+++		bias-pull-up;
+++		output-high;
+++	};
+++
+++	pmx_mdss_default: pmx-mdss-default-state {
+++		pins = "gpio61";
+++		function = "gpio";
+++		drive-strength = &lt;8&gt;;
+++		bias-disable;
+++		output-high;
+++	};
+++
+++	pmx_mdss_sleep: pmx-mdss-sleep-state {
+++		pins = "gpio61";
+++		function = "gpio";
+++		drive-strength = &lt;2&gt;;
+++		bias-pull-down;
+++	};
+++
+++	cdc_pdm_lines_act: pdm-lines-on-pins {
+++		pins = "gpio69", "gpio73", "gpio74";
+++		function = "cdc_pdm0";
+++		drive-strength = &lt;8&gt;;
+++	};
+++
+++	cdc_pdm_lines_sus: pdm-lines-off-pins {
+++		pins = "gpio69", "gpio73", "gpio74";
+++		function = "cdc_pdm0";
+++		drive-strength = &lt;2&gt;;
+++		bias-disable;
+++	};
+++
+++	cdc_pdm_lines_2_act: pdm-lines-2-on-pins {
+++		pins = "gpio70", "gpio71", "gpio72";
+++		function = "cdc_pdm0";
+++		drive-strength = &lt;8&gt;;
+++	};
+++
+++	cdc_pdm_lines_2_sus: pdm-lines-2-off-pins {
+++		pins = "gpio70", "gpio71", "gpio72";
+++		function = "cdc_pdm0";
+++		drive-strength = &lt;2&gt;;
+++		bias-disable;
+++	};
+++
+++	cdc_pdm_comp_lines_act: pdm-comp-lines-on-pins {
+++		pins = "gpio67", "gpio68";
+++		function = "cdc_pdm0";
+++		drive-strength = &lt;8&gt;;
+++	};
+++
+++	cdc_pdm_comp_lines_sus: pdm-comp-lines-off-pins {
+++		pins = "gpio67", "gpio68";
+++		function = "cdc_pdm0";
+++		drive-strength = &lt;2&gt;;
+++		bias-disable;
+++	};
+++
+++	gpio_key_default: gpio-key-default-state {
+++		pins = "gpio85";
+++		function = "gpio";
+++		drive-strength = &lt;2&gt;;
+++		bias-pull-up;
+++	};
+++};
+++
+++/* Flattened DWC3 binding: the dwc3 properties live on &amp;usb3. */
+++&amp;usb3 {
+++	/delete-property/ usb-role-switch;
+++	dr_mode = "peripheral";
+++	/* Keep the USB2 PHY out of suspend so gadget IN transfers complete
+++	 * without waiting for the next OUT.
+++	 */
+++	snps,dis_u2_susphy_quirk;
+++	snps,dis_enblslpm_quirk;
+++	status = "okay";
+++};
+++
+++/* WCN3680B. Supplies match the stock qcom,wcnss-wlan node. */
+++&amp;wcnss {
+++	vddpx-supply = &lt;&amp;pm8953_l5&gt;;
+++
+++	status = "okay";
+++};
+++
+++&amp;wcnss_iris {
+++	compatible = "qcom,wcn3680";
+++
+++	vddxo-supply = &lt;&amp;pm8953_l7&gt;;
+++	vddrfa-supply = &lt;&amp;pm8953_l19&gt;;
+++	vddpa-supply = &lt;&amp;pm8953_l9&gt;;
+++	vdddig-supply = &lt;&amp;pm8953_l5&gt;;
+++};
+++
+++/* Hexagon modem. The SoC node defaults to disabled. pll is the 1.8 V XO. */
+++&amp;mpss {
+++	status = "okay";
+++	mss-supply = &lt;&amp;pm8953_s1&gt;;
+++	pll-supply = &lt;&amp;pm8953_l7&gt;;
+++	firmware-name = "qcom/msm8953/mba.mbn",
+++			"qcom/msm8953/modem.mdt";
+++
+++};
+++
+++/* IPA v2.6L: the ipa@7900000 node in msm8953.dtsi (ipa2-lite) is used
+++ * as is; it follows &amp;mpss. */
+++
+++&amp;soc {
+++	watchdog@b017000 {
+++		compatible = "qcom,kpss-wdt";
+++		reg = &lt;0x0b017000 0x1000&gt;;
+++		clocks = &lt;&amp;sleep_clk&gt;;
+++		status = "okay";
+++	};
+++};
+++
+++/* PMI charger and fuel gauge. No mainline driver matches these compatibles. */
+++&amp;pmi8950_smbcharger {
+++	monitored-battery = &lt;&amp;battery&gt;;
+++	status = "okay";
+++};
+++
+++&amp;pmi8950_fg {
+++	monitored-battery = &lt;&amp;battery&gt;;
+++	power-supplies = &lt;&amp;pmi8950_smbcharger&gt;;
+++	status = "okay";
+++};
+++
+++/*
+++ * MIPI-DSI panel. lk2nd looks for motorola,sanders-panel and replaces
+++ * it with motorola,sanders-nt35596-tianma or motorola,sanders-ili7807d-djn.
+++ */
+++&amp;mdss {
+++	status = "okay";
+++};
+++
+++&amp;mdp {
+++	status = "okay";
+++};
+++
+++&amp;mdss_dsi0 {
+++	vdda-supply = &lt;&amp;pm8953_s3&gt;;
+++	vddio-supply = &lt;&amp;pm8953_l6&gt;;
+++
+++	status = "okay";
+++
+++	panel: panel@0 {
+++		compatible = "motorola,sanders-panel", "tianma,tl052vdxp02";
+++		reg = &lt;0&gt;;
+++
+++		backlight = &lt;&amp;pmi8950_wled&gt;;
+++
+++		pinctrl-names = "default", "sleep";
+++		pinctrl-0 = &lt;&amp;pmx_mdss_default&gt;;
+++		pinctrl-1 = &lt;&amp;pmx_mdss_sleep&gt;;
+++
+++		reset-gpios = &lt;&amp;tlmm 61 GPIO_ACTIVE_LOW&gt;;
+++
+++		vsp-supply = &lt;&amp;lab&gt;;
+++		vsn-supply = &lt;&amp;ibb&gt;;
+++
+++		port {
+++			panel_in: endpoint {
+++				remote-endpoint = &lt;&amp;mdss_dsi0_out&gt;;
+++			};
+++		};
+++	};
+++};
+++
+++&amp;mdss_dsi0_out {
+++	data-lanes = &lt;0 1 2 3&gt;;
+++	remote-endpoint = &lt;&amp;panel_in&gt;;
+++};
+++
+++&amp;mdss_dsi0_phy {
+++	vcca-supply = &lt;&amp;pm8953_l3&gt;;
+++	/* Stock Tianma 5.5" phy-v2 timings. Calculated 14nm values stripe. */
+++	qcom,t-clk-pre = &lt;0x2e&gt;;
+++	qcom,t-clk-post = &lt;0x0d&gt;;
+++	qcom,phy-timing-v2 = [23 1f 07 09 05 03 04 a0
+++			      23 1f 07 09 05 03 04 a0
+++			      23 1f 07 09 05 03 04 a0
+++			      23 1f 07 09 05 03 04 a0
+++			      23 1a 07 08 05 03 04 a0];
+++	status = "okay";
+++};
+++
+++/* ADSP. FastRPC is left out until the SMMU context is described. */
+++&amp;lpass {
+++	status = "okay";
+++
+++	/*
+++	smd-edge {
+++		fastrpc {
+++			compatible = "qcom,fastrpc";
+++			qcom,smd-channels = "fastrpcsmd-apps-dsp";
+++			label = "adsp";
+++			qcom,non-secure-domain;
+++
+++			#address-cells = &lt;1&gt;;
+++			#size-cells = &lt;0&gt;;
+++
+++			cb@1 {
+++				compatible = "qcom,fastrpc-compute-cb";
+++				reg = &lt;1&gt;;
+++			};
+++		};
+++	};
+++	*/
+++};
+++
+++/* Audio: the PM8953 analog codec, LPASS digital codec and sound card
+++ * are in msm8953.dtsi / pm8953.dtsi; enable them as potter does. */
+++&amp;sound_card {
+++	status = "okay";
+++
+++	pinctrl-names = "default", "sleep";
+++	pinctrl-0 = &lt;&amp;cdc_pdm_lines_default &amp;cdc_pdm_lines_2_default &amp;cdc_pdm_comp_lines_default&gt;;
+++	pinctrl-1 = &lt;&amp;cdc_pdm_lines_sleep &amp;cdc_pdm_lines_2_sleep &amp;cdc_pdm_comp_lines_sleep&gt;;
+++
+++	model = "motorola-sanders";
+++};
+++
+++&amp;wcd_codec {
+++	status = "okay";
+++
+++	qcom,micbias1-ext-cap;
+++	qcom,micbias2-ext-cap;
+++	qcom,hphl-jack-type-normally-open;
+++	qcom,mbhc-vthreshold-low = &lt;75 150 237 450 500&gt;;
+++	qcom,mbhc-vthreshold-high = &lt;75 150 237 450 500&gt;;
+++
+++	vdd-cdc-io-supply = &lt;&amp;pm8953_l5&gt;;
+++	vdd-cdc-tx-rx-cx-supply = &lt;&amp;pm8953_s4&gt;;
+++	vdd-micbias-supply = &lt;&amp;pm8953_l13&gt;;
+++};
+++
+++
+++
+++
+diff --git a/patches/linux-sanders-0002-net-qrtr-ns-retry-announce-on-eagain.patch b/patches/linux-sanders-0002-net-qrtr-ns-retry-announce-on-eagain.patch
+new file mode 100644
+index 0000000..e644337
+--- /dev/null
++++ b/patches/linux-sanders-0002-net-qrtr-ns-retry-announce-on-eagain.patch
+@@ -0,0 +1,51 @@
++Subject: [PATCH] net: qrtr: ns: retry service announcements on -EAGAIN
++
++Since the HELLO handshake moved into the core, packets to a node are
++dropped with -EAGAIN until our HELLO to it went out from delayed work.
++announce_servers() runs on the remote HELLO and can lose that race; the
++announcement is never repeated, so the modem never sees the AP services
++(msm8953: modem stalls waiting for the IPA QMI service, watchdog fires).
++
++---
++diff --git a/net/qrtr/ns.c b/net/qrtr/ns.c
++index bcb090ee7..387e12ee1 100644
++--- a/net/qrtr/ns.c
+++++ b/net/qrtr/ns.c
++@@ -5,6 +5,7 @@
++  * Copyright (c) 2020, Linaro Ltd.
++  */
++ 
+++#include &lt;linux/delay.h&gt;
++ #include &lt;linux/module.h&gt;
++ #include &lt;linux/qrtr.h&gt;
++ #include &lt;linux/workqueue.h&gt;
++@@ -132,6 +133,7 @@ static int service_announce_new(struct sockaddr_qrtr *dest,
++ 	struct qrtr_ctrl_pkt pkt;
++ 	struct msghdr msg = { };
++ 	struct kvec iv;
+++	int ret = 0, i;
++ 
++ 	trace_qrtr_ns_service_announce_new(srv-&gt;service, srv-&gt;instance,
++ 					   srv-&gt;node, srv-&gt;port);
++@@ -149,7 +151,20 @@ static int service_announce_new(struct sockaddr_qrtr *dest,
++ 	msg.msg_name = (struct sockaddr *)dest;
++ 	msg.msg_namelen = sizeof(*dest);
++ 
++-	return kernel_sendmsg(qrtr_ns.sock, &amp;msg, &amp;iv, 1, sizeof(pkt));
+++	/* The core drops packets to a node with -EAGAIN until its own HELLO
+++	 * to that node has gone out, which happens from delayed work. A
+++	 * remote HELLO makes us announce right away and can lose that race,
+++	 * and the announcement was never repeated: the modem then never saw
+++	 * the AP's services (on msm8953 it stalls waiting for the IPA QMI
+++	 * service and its watchdog fires). Retry for up to a second.
+++	 */
+++	for (i = 0; i &lt; 50; i++) {
+++		ret = kernel_sendmsg(qrtr_ns.sock, &amp;msg, &amp;iv, 1, sizeof(pkt));
+++		if (ret != -EAGAIN)
+++			break;
+++		msleep(20);
+++	}
+++	return ret;
++ }
++ 
++ static void service_announce_del(struct sockaddr_qrtr *dest,
+diff --git a/patches/linux-sanders-0003-drm-panel-sanders-panels.patch b/patches/linux-sanders-0003-drm-panel-sanders-panels.patch
+new file mode 100644
+index 0000000..6f00888
+--- /dev/null
++++ b/patches/linux-sanders-0003-drm-panel-sanders-panels.patch
+@@ -0,0 +1,449 @@
++Subject: [PATCH] drm/panel: sanders Tianma and BOE panels
++
++Replace the generated potter drivers with the sanders versions
++(motorola,sanders-* compatibles and init sequences).
++
++---
++diff --git a/drivers/gpu/drm/panel/msm8953-generated/panel-boe-bs052fhm-a00-6c01.c b/drivers/gpu/drm/panel/msm8953-generated/panel-boe-bs052fhm-a00-6c01.c
++index bbc186196..1bc9bb7bc 100644
++--- a/drivers/gpu/drm/panel/msm8953-generated/panel-boe-bs052fhm-a00-6c01.c
+++++ b/drivers/gpu/drm/panel/msm8953-generated/panel-boe-bs052fhm-a00-6c01.c
++@@ -1,12 +1,13 @@
++ // SPDX-License-Identifier: GPL-2.0-only
++-// Copyright (c) 2026 FIXME
++-// Generated with linux-mdss-dsi-panel-driver-generator from vendor device tree:
++-//   Copyright (c) 2013, The Linux Foundation. All rights reserved. (FIXME)
+++/*
+++ * Copyright (c) 2024 BOE BS052FHM-A00-6C01 MIPI-DSI Panel Driver
+++ * Generated from Motorola Moto G5 Plus vendor device tree.
+++ */
++ 
++ #include &lt;linux/delay.h&gt;
++-#include &lt;linux/device-id/of.h&gt;
++ #include &lt;linux/gpio/consumer.h&gt;
++ #include &lt;linux/module.h&gt;
+++#include &lt;linux/of.h&gt;
++ #include &lt;linux/regulator/consumer.h&gt;
++ 
++ #include &lt;drm/drm_mipi_dsi.h&gt;
++@@ -17,18 +18,13 @@
++ struct boe_520_v0 {
++ 	struct drm_panel panel;
++ 	struct mipi_dsi_device *dsi;
++-	struct regulator_bulk_data *supplies;
+++	struct regulator_bulk_data supplies[2];
++ 	struct gpio_desc *reset_gpio;
++ };
++ 
++-static const struct regulator_bulk_data boe_520_v0_supplies[] = {
++-	{ .supply = "vsn" },
++-	{ .supply = "vsp" },
++-};
++-
++ static inline struct boe_520_v0 *to_boe_520_v0(struct drm_panel *panel)
++ {
++-	return container_of_const(panel, struct boe_520_v0, panel);
+++	return container_of(panel, struct boe_520_v0, panel);
++ }
++ 
++ static void boe_520_v0_reset(struct boe_520_v0 *ctx)
++@@ -47,7 +43,8 @@ static void boe_520_v0_reset(struct boe_520_v0 *ctx)
++ 
++ static int boe_520_v0_on(struct boe_520_v0 *ctx)
++ {
++-	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx-&gt;dsi };
+++	struct mipi_dsi_device *dsi = ctx-&gt;dsi;
+++	struct mipi_dsi_multi_context dsi_ctx = { .dsi = dsi };
++ 
++ 	mipi_dsi_dcs_write_seq_multi(&amp;dsi_ctx, 0xff, 0xee);
++ 	mipi_dsi_dcs_write_seq_multi(&amp;dsi_ctx, 0x18, 0x40);
++@@ -92,14 +89,17 @@ static int boe_520_v0_on(struct boe_520_v0 *ctx)
++ 	mipi_dsi_dcs_write_seq_multi(&amp;dsi_ctx, 0x34, 0x00);
++ 	mipi_dsi_dcs_write_seq_multi(&amp;dsi_ctx, 0xd3, 0x06);
++ 	mipi_dsi_dcs_write_seq_multi(&amp;dsi_ctx, 0xd4, 0x04);
+++
++ 	mipi_dsi_dcs_exit_sleep_mode_multi(&amp;dsi_ctx);
++ 	mipi_dsi_msleep(&amp;dsi_ctx, 120);
+++
++ 	mipi_dsi_dcs_write_seq_multi(&amp;dsi_ctx, 0xff, 0x01);
++ 	mipi_dsi_dcs_write_seq_multi(&amp;dsi_ctx, 0xfb, 0x01);
++ 	mipi_dsi_dcs_write_seq_multi(&amp;dsi_ctx, 0x0e, 0xb0);
++ 	mipi_dsi_dcs_write_seq_multi(&amp;dsi_ctx, 0x0f, 0xa9);
++ 	mipi_dsi_dcs_write_seq_multi(&amp;dsi_ctx, 0xff, 0x00);
++ 	mipi_dsi_dcs_write_seq_multi(&amp;dsi_ctx, 0xfb, 0x01);
+++
++ 	mipi_dsi_dcs_set_display_on_multi(&amp;dsi_ctx);
++ 	mipi_dsi_usleep_range(&amp;dsi_ctx, 10000, 11000);
++ 
++@@ -108,10 +108,12 @@ static int boe_520_v0_on(struct boe_520_v0 *ctx)
++ 
++ static int boe_520_v0_off(struct boe_520_v0 *ctx)
++ {
++-	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx-&gt;dsi };
+++	struct mipi_dsi_device *dsi = ctx-&gt;dsi;
+++	struct mipi_dsi_multi_context dsi_ctx = { .dsi = dsi };
++ 
++ 	mipi_dsi_dcs_set_display_off_multi(&amp;dsi_ctx);
++ 	mipi_dsi_msleep(&amp;dsi_ctx, 35);
+++
++ 	mipi_dsi_dcs_enter_sleep_mode_multi(&amp;dsi_ctx);
++ 	mipi_dsi_msleep(&amp;dsi_ctx, 120);
++ 
++@@ -124,7 +126,7 @@ static int boe_520_v0_prepare(struct drm_panel *panel)
++ 	struct device *dev = &amp;ctx-&gt;dsi-&gt;dev;
++ 	int ret;
++ 
++-	ret = regulator_bulk_enable(ARRAY_SIZE(boe_520_v0_supplies), ctx-&gt;supplies);
+++	ret = regulator_bulk_enable(ARRAY_SIZE(ctx-&gt;supplies), ctx-&gt;supplies);
++ 	if (ret &lt; 0) {
++ 		dev_err(dev, "Failed to enable regulators: %d\n", ret);
++ 		return ret;
++@@ -136,7 +138,7 @@ static int boe_520_v0_prepare(struct drm_panel *panel)
++ 	if (ret &lt; 0) {
++ 		dev_err(dev, "Failed to initialize panel: %d\n", ret);
++ 		gpiod_set_value_cansleep(ctx-&gt;reset_gpio, 1);
++-		regulator_bulk_disable(ARRAY_SIZE(boe_520_v0_supplies), ctx-&gt;supplies);
+++		regulator_bulk_disable(ARRAY_SIZE(ctx-&gt;supplies), ctx-&gt;supplies);
++ 		return ret;
++ 	}
++ 
++@@ -154,21 +156,22 @@ static int boe_520_v0_unprepare(struct drm_panel *panel)
++ 		dev_err(dev, "Failed to un-initialize panel: %d\n", ret);
++ 
++ 	gpiod_set_value_cansleep(ctx-&gt;reset_gpio, 1);
++-	regulator_bulk_disable(ARRAY_SIZE(boe_520_v0_supplies), ctx-&gt;supplies);
+++	regulator_bulk_disable(ARRAY_SIZE(ctx-&gt;supplies), ctx-&gt;supplies);
++ 
++ 	return 0;
++ }
++ 
+++/* Motorola sanders DJN ILI7807D 5.5" (mot_djn_550). */
++ static const struct drm_display_mode boe_520_v0_mode = {
++-	.clock = (1080 + 72 + 4 + 16) * (1920 + 4 + 2 + 4) * 60 / 1000,
+++	.clock = (1080 + 106 + 4 + 104) * (1920 + 24 + 16 + 24) * 60 / 1000,
++ 	.hdisplay = 1080,
++-	.hsync_start = 1080 + 72,
++-	.hsync_end = 1080 + 72 + 4,
++-	.htotal = 1080 + 72 + 4 + 16,
+++	.hsync_start = 1080 + 106,
+++	.hsync_end = 1080 + 106 + 4,
+++	.htotal = 1080 + 106 + 4 + 104,
++ 	.vdisplay = 1920,
++-	.vsync_start = 1920 + 4,
++-	.vsync_end = 1920 + 4 + 2,
++-	.vtotal = 1920 + 4 + 2 + 4,
+++	.vsync_start = 1920 + 24,
+++	.vsync_end = 1920 + 24 + 16,
+++	.vtotal = 1920 + 24 + 16 + 24,
++ 	.width_mm = 68,
++ 	.height_mm = 121,
++ 	.type = DRM_MODE_TYPE_DRIVER,
++@@ -198,12 +201,12 @@ static int boe_520_v0_probe(struct mipi_dsi_device *dsi)
++ 	if (IS_ERR(ctx))
++ 		return PTR_ERR(ctx);
++ 
++-	ret = devm_regulator_bulk_get_const(dev,
++-					    ARRAY_SIZE(boe_520_v0_supplies),
++-					    boe_520_v0_supplies,
++-					    &amp;ctx-&gt;supplies);
+++	ctx-&gt;supplies[0].supply = "vsn";
+++	ctx-&gt;supplies[1].supply = "vsp";
+++	ret = devm_regulator_bulk_get(dev, ARRAY_SIZE(ctx-&gt;supplies),
+++				      ctx-&gt;supplies);
++ 	if (ret &lt; 0)
++-		return ret;
+++		return dev_err_probe(dev, ret, "Failed to get regulators\n");
++ 
++ 	ctx-&gt;reset_gpio = devm_gpiod_get(dev, "reset", GPIOD_OUT_HIGH);
++ 	if (IS_ERR(ctx-&gt;reset_gpio))
++@@ -224,28 +227,46 @@ static int boe_520_v0_probe(struct mipi_dsi_device *dsi)
++ 	if (ret)
++ 		return dev_err_probe(dev, ret, "Failed to get backlight\n");
++ 
++-	ret = devm_drm_panel_add(dev, &amp;ctx-&gt;panel);
++-	if (ret)
++-		return ret;
+++	drm_panel_add(&amp;ctx-&gt;panel);
+++
+++	ret = mipi_dsi_attach(dsi);
+++	if (ret &lt; 0) {
+++		drm_panel_remove(&amp;ctx-&gt;panel);
+++		return dev_err_probe(dev, ret, "Failed to attach to DSI host\n");
+++	}
+++
+++	return 0;
+++}
+++
+++static void boe_520_v0_remove(struct mipi_dsi_device *dsi)
+++{
+++	struct boe_520_v0 *ctx = mipi_dsi_get_drvdata(dsi);
+++	int ret;
+++
+++	ret = mipi_dsi_detach(dsi);
+++	if (ret &lt; 0)
+++		dev_err(&amp;dsi-&gt;dev, "Failed to detach from DSI host: %d\n", ret);
++ 
++-	return devm_mipi_dsi_attach(dev, dsi);
+++	drm_panel_remove(&amp;ctx-&gt;panel);
++ }
++ 
++ static const struct of_device_id boe_520_v0_of_match[] = {
++-	{ .compatible = "boe,bs052fhm-a00-6c01" }, // FIXME
+++	{ .compatible = "motorola,sanders-ili7807d-djn" },
+++	{ .compatible = "boe,bs052fhm-a00-6c01" },
++ 	{ /* sentinel */ }
++ };
++ MODULE_DEVICE_TABLE(of, boe_520_v0_of_match);
++ 
++ static struct mipi_dsi_driver boe_520_v0_driver = {
++ 	.probe = boe_520_v0_probe,
+++	.remove = boe_520_v0_remove,
++ 	.driver = {
++-		.name = "panel-boe-520-v0",
+++		.name = "panel-boe-bs052fhm-a00-6c01",
++ 		.of_match_table = boe_520_v0_of_match,
++ 	},
++ };
++ module_mipi_dsi_driver(boe_520_v0_driver);
++ 
++-MODULE_AUTHOR("linux-mdss-dsi-panel-driver-generator &lt;fix@me&gt;"); // FIXME
++-MODULE_DESCRIPTION("DRM driver for mipi_mot_vid_boe_1080p_520");
+++MODULE_AUTHOR("Antigravity / Google DeepMind");
+++MODULE_DESCRIPTION("DRM driver for BOE BS052FHM-A00-6C01 1080p panel (Moto G5 Plus)");
++ MODULE_LICENSE("GPL");
++diff --git a/drivers/gpu/drm/panel/msm8953-generated/panel-tianma-tl052vdxp02.c b/drivers/gpu/drm/panel/msm8953-generated/panel-tianma-tl052vdxp02.c
++index 73a901db5..8987de297 100644
++--- a/drivers/gpu/drm/panel/msm8953-generated/panel-tianma-tl052vdxp02.c
+++++ b/drivers/gpu/drm/panel/msm8953-generated/panel-tianma-tl052vdxp02.c
++@@ -1,12 +1,13 @@
++ // SPDX-License-Identifier: GPL-2.0-only
++-// Copyright (c) 2026 FIXME
++-// Generated with linux-mdss-dsi-panel-driver-generator from vendor device tree:
++-//   Copyright (c) 2013, The Linux Foundation. All rights reserved. (FIXME)
+++/*
+++ * Copyright (c) 2024 Tianma TL052VDXP02 MIPI-DSI Panel Driver
+++ * Generated from Motorola Moto G5 Plus vendor device tree.
+++ */
++ 
++ #include &lt;linux/delay.h&gt;
++-#include &lt;linux/device-id/of.h&gt;
++ #include &lt;linux/gpio/consumer.h&gt;
++ #include &lt;linux/module.h&gt;
+++#include &lt;linux/of.h&gt;
++ #include &lt;linux/regulator/consumer.h&gt;
++ 
++ #include &lt;drm/drm_mipi_dsi.h&gt;
++@@ -17,18 +18,13 @@
++ struct tianma_520_v0 {
++ 	struct drm_panel panel;
++ 	struct mipi_dsi_device *dsi;
++-	struct regulator_bulk_data *supplies;
+++	struct regulator_bulk_data supplies[2];
++ 	struct gpio_desc *reset_gpio;
++ };
++ 
++-static const struct regulator_bulk_data tianma_520_v0_supplies[] = {
++-	{ .supply = "vsn" },
++-	{ .supply = "vsp" },
++-};
++-
++ static inline struct tianma_520_v0 *to_tianma_520_v0(struct drm_panel *panel)
++ {
++-	return container_of_const(panel, struct tianma_520_v0, panel);
+++	return container_of(panel, struct tianma_520_v0, panel);
++ }
++ 
++ static void tianma_520_v0_reset(struct tianma_520_v0 *ctx)
++@@ -45,24 +41,50 @@ static int tianma_520_v0_on(struct tianma_520_v0 *ctx)
++ {
++ 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx-&gt;dsi };
++ 
++-	mipi_dsi_dcs_exit_sleep_mode_multi(&amp;dsi_ctx);
++-	mipi_dsi_msleep(&amp;dsi_ctx, 120);
+++	/* Vendor init for mot_tianma_550. Page setup and D3/D4 must run
+++	 * before sleep-out or the 5.5" panel samples the stream wrong.
+++	 */
+++	mipi_dsi_dcs_write_seq_multi(&amp;dsi_ctx, 0xff, 0xee);
+++	mipi_dsi_dcs_write_seq_multi(&amp;dsi_ctx, 0x18, 0x40);
+++	mipi_dsi_msleep(&amp;dsi_ctx, 10);
+++	mipi_dsi_dcs_write_seq_multi(&amp;dsi_ctx, 0x18, 0x00);
+++	mipi_dsi_msleep(&amp;dsi_ctx, 20);
+++
+++	mipi_dsi_dcs_write_seq_multi(&amp;dsi_ctx, 0xff, 0x05);
+++	mipi_dsi_dcs_write_seq_multi(&amp;dsi_ctx, 0xfb, 0x01);
+++	mipi_dsi_dcs_write_seq_multi(&amp;dsi_ctx, 0x9d, 0xb6);
+++
+++	mipi_dsi_dcs_write_seq_multi(&amp;dsi_ctx, 0xff, 0x04);
+++	mipi_dsi_dcs_write_seq_multi(&amp;dsi_ctx, 0xfb, 0x01);
+++	mipi_dsi_dcs_write_seq_multi(&amp;dsi_ctx, 0x08, 0x07);
+++
+++	mipi_dsi_dcs_write_seq_multi(&amp;dsi_ctx, 0xff, 0x00);
+++	mipi_dsi_dcs_write_seq_multi(&amp;dsi_ctx, 0xfb, 0x01);
+++	mipi_dsi_dcs_write_seq_multi(&amp;dsi_ctx, 0x35, 0x00);
++ 	mipi_dsi_dcs_write_seq_multi(&amp;dsi_ctx, 0x51, 0xcc);
++ 	mipi_dsi_dcs_write_seq_multi(&amp;dsi_ctx, 0x5e, 0x00);
++ 	mipi_dsi_dcs_write_seq_multi(&amp;dsi_ctx, 0x53, 0x2c);
++ 	mipi_dsi_dcs_write_seq_multi(&amp;dsi_ctx, 0x55, 0x01);
+++	mipi_dsi_dcs_write_seq_multi(&amp;dsi_ctx, 0xd3, 0x10);
+++	mipi_dsi_dcs_write_seq_multi(&amp;dsi_ctx, 0xd4, 0x0e);
+++
+++	mipi_dsi_dcs_exit_sleep_mode_multi(&amp;dsi_ctx);
+++	mipi_dsi_msleep(&amp;dsi_ctx, 130);
+++
++ 	mipi_dsi_dcs_set_display_on_multi(&amp;dsi_ctx);
++-	mipi_dsi_usleep_range(&amp;dsi_ctx, 10000, 11000);
+++	mipi_dsi_msleep(&amp;dsi_ctx, 10);
++ 
++ 	return dsi_ctx.accum_err;
++ }
++ 
++ static int tianma_520_v0_off(struct tianma_520_v0 *ctx)
++ {
++-	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx-&gt;dsi };
+++	struct mipi_dsi_device *dsi = ctx-&gt;dsi;
+++	struct mipi_dsi_multi_context dsi_ctx = { .dsi = dsi };
++ 
++ 	mipi_dsi_dcs_set_display_off_multi(&amp;dsi_ctx);
++ 	mipi_dsi_msleep(&amp;dsi_ctx, 35);
+++
++ 	mipi_dsi_dcs_enter_sleep_mode_multi(&amp;dsi_ctx);
++ 	mipi_dsi_msleep(&amp;dsi_ctx, 120);
++ 
++@@ -75,19 +97,20 @@ static int tianma_520_v0_prepare(struct drm_panel *panel)
++ 	struct device *dev = &amp;ctx-&gt;dsi-&gt;dev;
++ 	int ret;
++ 
++-	ret = regulator_bulk_enable(ARRAY_SIZE(tianma_520_v0_supplies), ctx-&gt;supplies);
+++	ret = regulator_bulk_enable(ARRAY_SIZE(ctx-&gt;supplies), ctx-&gt;supplies);
++ 	if (ret &lt; 0) {
++ 		dev_err(dev, "Failed to enable regulators: %d\n", ret);
++ 		return ret;
++ 	}
++ 
++ 	tianma_520_v0_reset(ctx);
+++	msleep(50);
++ 
++ 	ret = tianma_520_v0_on(ctx);
++ 	if (ret &lt; 0) {
++ 		dev_err(dev, "Failed to initialize panel: %d\n", ret);
++ 		gpiod_set_value_cansleep(ctx-&gt;reset_gpio, 1);
++-		regulator_bulk_disable(ARRAY_SIZE(tianma_520_v0_supplies), ctx-&gt;supplies);
+++		regulator_bulk_disable(ARRAY_SIZE(ctx-&gt;supplies), ctx-&gt;supplies);
++ 		return ret;
++ 	}
++ 
++@@ -105,21 +128,22 @@ static int tianma_520_v0_unprepare(struct drm_panel *panel)
++ 		dev_err(dev, "Failed to un-initialize panel: %d\n", ret);
++ 
++ 	gpiod_set_value_cansleep(ctx-&gt;reset_gpio, 1);
++-	regulator_bulk_disable(ARRAY_SIZE(tianma_520_v0_supplies), ctx-&gt;supplies);
+++	regulator_bulk_disable(ARRAY_SIZE(ctx-&gt;supplies), ctx-&gt;supplies);
++ 
++ 	return 0;
++ }
++ 
+++/* Motorola sanders Tianma 5.5" (mot_tianma_550), not the potter 5.2" porches. */
++ static const struct drm_display_mode tianma_520_v0_mode = {
++-	.clock = (1080 + 32 + 20 + 32) * (1920 + 14 + 2 + 7) * 60 / 1000,
+++	.clock = (1080 + 96 + 4 + 16) * (1920 + 14 + 6 + 10) * 60 / 1000,
++ 	.hdisplay = 1080,
++-	.hsync_start = 1080 + 32,
++-	.hsync_end = 1080 + 32 + 20,
++-	.htotal = 1080 + 32 + 20 + 32,
+++	.hsync_start = 1080 + 96,
+++	.hsync_end = 1080 + 96 + 4,
+++	.htotal = 1080 + 96 + 4 + 16,
++ 	.vdisplay = 1920,
++ 	.vsync_start = 1920 + 14,
++-	.vsync_end = 1920 + 14 + 2,
++-	.vtotal = 1920 + 14 + 2 + 7,
+++	.vsync_end = 1920 + 14 + 6,
+++	.vtotal = 1920 + 14 + 6 + 10,
++ 	.width_mm = 68,
++ 	.height_mm = 121,
++ 	.type = DRM_MODE_TYPE_DRIVER,
++@@ -149,12 +173,12 @@ static int tianma_520_v0_probe(struct mipi_dsi_device *dsi)
++ 	if (IS_ERR(ctx))
++ 		return PTR_ERR(ctx);
++ 
++-	ret = devm_regulator_bulk_get_const(dev,
++-					    ARRAY_SIZE(tianma_520_v0_supplies),
++-					    tianma_520_v0_supplies,
++-					    &amp;ctx-&gt;supplies);
+++	ctx-&gt;supplies[0].supply = "vsn";
+++	ctx-&gt;supplies[1].supply = "vsp";
+++	ret = devm_regulator_bulk_get(dev, ARRAY_SIZE(ctx-&gt;supplies),
+++				      ctx-&gt;supplies);
++ 	if (ret &lt; 0)
++-		return ret;
+++		return dev_err_probe(dev, ret, "Failed to get regulators\n");
++ 
++ 	ctx-&gt;reset_gpio = devm_gpiod_get(dev, "reset", GPIOD_OUT_HIGH);
++ 	if (IS_ERR(ctx-&gt;reset_gpio))
++@@ -166,8 +190,9 @@ static int tianma_520_v0_probe(struct mipi_dsi_device *dsi)
++ 
++ 	dsi-&gt;lanes = 4;
++ 	dsi-&gt;format = MIPI_DSI_FMT_RGB888;
+++	/* Continuous clock. The vendor panel keeps the clock lane in HS. */
++ 	dsi-&gt;mode_flags = MIPI_DSI_MODE_VIDEO | MIPI_DSI_MODE_VIDEO_BURST |
++-			  MIPI_DSI_CLOCK_NON_CONTINUOUS | MIPI_DSI_MODE_LPM;
+++			  MIPI_DSI_MODE_LPM;
++ 
++ 	ctx-&gt;panel.prepare_prev_first = true;
++ 
++@@ -175,28 +200,47 @@ static int tianma_520_v0_probe(struct mipi_dsi_device *dsi)
++ 	if (ret)
++ 		return dev_err_probe(dev, ret, "Failed to get backlight\n");
++ 
++-	ret = devm_drm_panel_add(dev, &amp;ctx-&gt;panel);
++-	if (ret)
++-		return ret;
+++	drm_panel_add(&amp;ctx-&gt;panel);
+++
+++	ret = mipi_dsi_attach(dsi);
+++	if (ret &lt; 0) {
+++		drm_panel_remove(&amp;ctx-&gt;panel);
+++		return dev_err_probe(dev, ret, "Failed to attach to DSI host\n");
+++	}
+++
+++	return 0;
+++}
+++
+++static void tianma_520_v0_remove(struct mipi_dsi_device *dsi)
+++{
+++	struct tianma_520_v0 *ctx = mipi_dsi_get_drvdata(dsi);
+++	int ret;
+++
+++	ret = mipi_dsi_detach(dsi);
+++	if (ret &lt; 0)
+++		dev_err(&amp;dsi-&gt;dev, "Failed to detach from DSI host: %d\n", ret);
++ 
++-	return devm_mipi_dsi_attach(dev, dsi);
+++	drm_panel_remove(&amp;ctx-&gt;panel);
++ }
++ 
++ static const struct of_device_id tianma_520_v0_of_match[] = {
++-	{ .compatible = "tianma,tl052vdxp02" }, // FIXME
+++	{ .compatible = "motorola,sanders-nt35596-tianma" },
+++	{ .compatible = "motorola,sanders-panel" },
+++	{ .compatible = "tianma,tl052vdxp02" },
++ 	{ /* sentinel */ }
++ };
++ MODULE_DEVICE_TABLE(of, tianma_520_v0_of_match);
++ 
++ static struct mipi_dsi_driver tianma_520_v0_driver = {
++ 	.probe = tianma_520_v0_probe,
+++	.remove = tianma_520_v0_remove,
++ 	.driver = {
++-		.name = "panel-tianma-520-v0",
+++		.name = "panel-tianma-tl052vdxp02",
++ 		.of_match_table = tianma_520_v0_of_match,
++ 	},
++ };
++ module_mipi_dsi_driver(tianma_520_v0_driver);
++ 
++-MODULE_AUTHOR("linux-mdss-dsi-panel-driver-generator &lt;fix@me&gt;"); // FIXME
++-MODULE_DESCRIPTION("DRM driver for mipi_mot_vid_tianma_1080p_520");
+++MODULE_AUTHOR("Antigravity / Google DeepMind");
+++MODULE_DESCRIPTION("DRM driver for Tianma TL052VDXP02 1080p panel (Moto G5 Plus)");
++ MODULE_LICENSE("GPL");
+diff --git a/patches/linux-sanders-0004-drm-msm-dsi-phy-14nm-sanders.patch b/patches/linux-sanders-0004-drm-msm-dsi-phy-14nm-sanders.patch
+new file mode 100644
+index 0000000..32f7aaa
+--- /dev/null
++++ b/patches/linux-sanders-0004-drm-msm-dsi-phy-14nm-sanders.patch
+@@ -0,0 +1,74 @@
++Subject: [PATCH] drm/msm/dsi: 14nm PHY fixes for sanders
++
++Display fix carried from the 7.2 sanders tree.
++
++---
++diff --git a/drivers/gpu/drm/msm/dsi/phy/dsi_phy_14nm.c b/drivers/gpu/drm/msm/dsi/phy/dsi_phy_14nm.c
++index a156c7e7c..af57c6fad 100644
++--- a/drivers/gpu/drm/msm/dsi/phy/dsi_phy_14nm.c
+++++ b/drivers/gpu/drm/msm/dsi/phy/dsi_phy_14nm.c
++@@ -7,6 +7,7 @@
++ #include &lt;linux/clk.h&gt;
++ #include &lt;linux/clk-provider.h&gt;
++ #include &lt;linux/delay.h&gt;
+++#include &lt;linux/of.h&gt;
++ 
++ #include "dsi_phy.h"
++ #include "dsi.xml.h"
++@@ -939,6 +940,47 @@ static void dsi_14nm_dphy_set_timing(struct msm_dsi_phy *phy,
++ 	       base + REG_DSI_14nm_PHY_LN_TIMING_CTRL_11(lane_idx));
++ }
++ 
+++
+++/* Optional board override. The calculated 14nm timings stripe the
+++ * sanders Tianma panel; the stock phy-v2 bytes do not.
+++ * Five lanes, eight register bytes each (CTRL4..CTRL11). The four
+++ * data lanes match; lane 4 is the clock lane.
+++ */
+++static void dsi_14nm_apply_board_timings(struct msm_dsi_phy *phy)
+++{
+++	struct device_node *np = phy-&gt;pdev-&gt;dev.of_node;
+++	u8 raw[40];
+++	u32 pre = 0, post = 0;
+++	const u8 *data, *clk;
+++
+++	if (!of_property_read_u32(np, "qcom,t-clk-pre", &amp;pre))
+++		phy-&gt;timing.shared_timings.clk_pre = pre;
+++	if (!of_property_read_u32(np, "qcom,t-clk-post", &amp;post))
+++		phy-&gt;timing.shared_timings.clk_post = post;
+++	if (of_property_read_variable_u8_array(np, "qcom,phy-timing-v2",
+++					       raw, 40, 40) &lt; 0)
+++		return;
+++
+++	data = raw;
+++	clk = raw + 4 * 8;
+++	phy-&gt;timing.hs_exit = data[0];
+++	phy-&gt;timing.hs_zero = data[1];
+++	phy-&gt;timing.hs_prepare = data[2];
+++	phy-&gt;timing.hs_trail = data[3];
+++	phy-&gt;timing.hs_rqst = data[4];
+++	phy-&gt;timing.ta_go = data[5] &amp; 0x7;
+++	phy-&gt;timing.ta_sure = (data[5] &gt;&gt; 4) &amp; 0x7;
+++	phy-&gt;timing.ta_get = data[6];
+++	phy-&gt;timing.clk_zero = clk[1];
+++	phy-&gt;timing.clk_prepare = clk[2];
+++	phy-&gt;timing.clk_trail = clk[3];
+++	phy-&gt;timing.hs_rqst_ckln = clk[4];
+++	phy-&gt;timing.hs_prep_dly = 0;
+++	phy-&gt;timing.hs_prep_dly_ckln = 0;
+++	phy-&gt;timing.hs_halfbyte_en = 0;
+++	phy-&gt;timing.hs_halfbyte_en_ckln = 0;
+++}
+++
++ static int dsi_14nm_phy_enable(struct msm_dsi_phy *phy,
++ 			       struct msm_dsi_phy_clk_request *clk_req)
++ {
++@@ -957,6 +999,8 @@ static int dsi_14nm_phy_enable(struct msm_dsi_phy *phy,
++ 		return -EINVAL;
++ 	}
++ 
+++	dsi_14nm_apply_board_timings(phy);
+++
++ 	data = 0x1c;
++ 	if (phy-&gt;usecase != MSM_DSI_PHY_STANDALONE)
++ 		data |= DSI_14nm_PHY_CMN_LDO_CNTRL_VREG_CTRL(32);
+diff --git a/patches/linux-sanders-0005-input-sanders-touchscreen.patch b/patches/linux-sanders-0005-input-sanders-touchscreen.patch
+new file mode 100644
+index 0000000..1374efc
+--- /dev/null
++++ b/patches/linux-sanders-0005-input-sanders-touchscreen.patch
+@@ -0,0 +1,149 @@
++Subject: [PATCH] Input: rmi4 F01/F12 and edt-ft5x06 fixes for sanders
++
++Touchscreen fixes carried from the 7.2 sanders tree.
++
++---
++diff --git a/drivers/input/rmi4/rmi_f01.c b/drivers/input/rmi4/rmi_f01.c
++index 47be64284..be9623d04 100644
++--- a/drivers/input/rmi4/rmi_f01.c
+++++ b/drivers/input/rmi4/rmi_f01.c
++@@ -560,10 +560,9 @@ static int rmi_f01_probe(struct rmi_function *fn)
++ 	}
++ 
++ 	if (RMI_F01_STATUS_UNCONFIGURED(device_status)) {
++-		dev_err(&amp;fn-&gt;dev,
++-			"Device was reset during configuration process, status: %#02x!\n",
+++		dev_warn(&amp;fn-&gt;dev,
+++			"Device status unconfigured (status: %#02x), continuing anyway\n",
++ 			RMI_F01_STATUS_CODE(device_status));
++-		return -EINVAL;
++ 	}
++ 
++ 	dev_set_drvdata(&amp;fn-&gt;dev, f01);
++diff --git a/drivers/input/rmi4/rmi_f12.c b/drivers/input/rmi4/rmi_f12.c
++index 841884d96..365579c22 100644
++--- a/drivers/input/rmi4/rmi_f12.c
+++++ b/drivers/input/rmi4/rmi_f12.c
++@@ -377,6 +377,41 @@ static int rmi_f12_config(struct rmi_function *fn)
++ 	return 0;
++ }
++ 
+++static void rmi_f12_set_hardcoded_desc(struct rmi_function *fn, struct f12_data *f12)
+++{
+++	struct rmi_2d_sensor *sensor = &amp;f12-&gt;sensor;
+++	struct rmi_register_desc_item *reg_desc;
+++
+++	/* We have no f12-&gt;data_reg_desc, so the pkt_size is 0, override it with
+++	 * a somewhat sensible default (this corresponds to 10 fingers).
+++	 */
+++	sensor-&gt;pkt_size = 88;
+++
+++	/*
+++	 * There are no register descriptors to get these values from.
+++	 * We set them to high values to either be overwritten by the clip
+++	 * properties from devicetree, or to just not get in the way.
+++	 */
+++	sensor-&gt;max_x = 65535;
+++	sensor-&gt;max_y = 65535;
+++
+++	/*
+++	 * Create the Data1 register descriptor so that touch events
+++	 * can work properly.
+++	 */
+++	reg_desc = devm_kcalloc(&amp;fn-&gt;dev, 1,
+++			sizeof(struct rmi_register_desc_item), GFP_KERNEL);
+++	reg_desc-&gt;reg = 1;
+++	reg_desc-&gt;reg_size = 80;
+++	reg_desc-&gt;num_subpackets = 10;
+++
+++	f12-&gt;data1 = reg_desc;
+++	f12-&gt;data1_offset = 0;
+++	sensor-&gt;nbr_fingers = reg_desc-&gt;num_subpackets;
+++	sensor-&gt;report_abs = 1;
+++	sensor-&gt;attn_size += reg_desc-&gt;reg_size;
+++}
+++
++ static int rmi_f12_probe(struct rmi_function *fn)
++ {
++ 	struct f12_data *f12;
++@@ -392,6 +427,7 @@ static int rmi_f12_probe(struct rmi_function *fn)
++ 	size_t pkt_size;
++ 	int irq_mask_size;
++ 	int i;
+++	bool hardcoded_desc_quirk = false;
++ 
++ 	rmi_dbg(RMI_DEBUG_FN, &amp;fn-&gt;dev, "%s\n", __func__);
++ 
++@@ -406,9 +442,9 @@ static int rmi_f12_probe(struct rmi_function *fn)
++ 	++query_addr;
++ 
++ 	if (!(buf &amp; BIT(0))) {
++-		dev_err(&amp;fn-&gt;dev,
++-			"Behavior of F12 without register descriptors is undefined.\n");
++-		return -ENODEV;
+++		dev_info(&amp;fn-&gt;dev,
+++			"No register descriptors defined for F12, using fallback\n");
+++		hardcoded_desc_quirk = true;
++ 	}
++ 
++ 	f12 = devm_kzalloc(&amp;fn-&gt;dev, struct_size(f12, irq_mask, irq_mask_size * 2),
++@@ -429,6 +465,29 @@ static int rmi_f12_probe(struct rmi_function *fn)
++ 		f12-&gt;sensor_pdata = pdata-&gt;sensor_pdata;
++ 	}
++ 
+++	if (hardcoded_desc_quirk) {
+++		rmi_f12_set_hardcoded_desc(fn, f12);
+++
+++		sensor = &amp;f12-&gt;sensor;
+++		sensor-&gt;fn = fn;
+++		f12-&gt;data_addr = fn-&gt;fd.data_base_addr;
+++		sensor-&gt;axis_align = f12-&gt;sensor_pdata.axis_align;
+++		sensor-&gt;x_mm = f12-&gt;sensor_pdata.x_mm;
+++		sensor-&gt;y_mm = f12-&gt;sensor_pdata.y_mm;
+++		sensor-&gt;dribble = f12-&gt;sensor_pdata.dribble;
+++
+++		if (sensor-&gt;sensor_type == rmi_sensor_default)
+++			sensor-&gt;sensor_type = f12-&gt;sensor_pdata.sensor_type;
+++
+++		sensor-&gt;data_pkt = devm_kmalloc(&amp;fn-&gt;dev, sensor-&gt;pkt_size, GFP_KERNEL);
+++		if (!sensor-&gt;data_pkt)
+++			return -ENOMEM;
+++
+++		dev_set_drvdata(&amp;fn-&gt;dev, f12);
+++
+++		goto skip_register_desc;
+++	}
+++
++ 	ret = rmi_f12_read_register_descs(fn, f12, query_addr);
++ 	if (ret)
++ 		return ret;
++@@ -529,6 +588,7 @@ static int rmi_f12_probe(struct rmi_function *fn)
++ 		data_offset += item-&gt;reg_size;
++ 	}
++ 
+++skip_register_desc:
++ 	/* allocate the in-kernel tracking buffers */
++ 	sensor-&gt;tracking_pos = devm_kcalloc(&amp;fn-&gt;dev, sensor-&gt;nbr_fingers,
++ 					    sizeof(*sensor-&gt;tracking_pos),
++diff --git a/drivers/input/touchscreen/edt-ft5x06.c b/drivers/input/touchscreen/edt-ft5x06.c
++index 422b723a0..825e2ac9d 100644
++--- a/drivers/input/touchscreen/edt-ft5x06.c
+++++ b/drivers/input/touchscreen/edt-ft5x06.c
++@@ -1254,8 +1254,15 @@ static int edt_ft5x06_ts_probe(struct i2c_client *client)
++ 
++ 	error = edt_ft5x06_ts_identify(client, tsdata);
++ 	if (error) {
++-		dev_err(&amp;client-&gt;dev, "touchscreen probe failed\n");
++-		return error;
+++		/* HACK sanders: Moto G5s Plus Focaltech FT5436 nao expoe
+++		 * o nome no registrador 0xBB que o driver mainline le. Em
+++		 * vez de falhar o probe, assume defaults de Generic M09. */
+++		dev_warn(&amp;client-&gt;dev,
+++			"identify failed (%d), assuming generic ft5x06\n",
+++			error);
+++		tsdata-&gt;version = EDT_M09;
+++		strscpy(tsdata-&gt;name, "ft5436-sanders", EDT_NAME_LEN);
+++		strscpy(tsdata-&gt;fw_version, "unknown", EDT_NAME_LEN);
++ 	}
++ 
++ 	/*
+diff --git a/patches/linux-sanders-0006-wcn36xx-wcn3680-novht-fallback.patch b/patches/linux-sanders-0006-wcn36xx-wcn3680-novht-fallback.patch
+new file mode 100644
+index 0000000..025e230
+--- /dev/null
++++ b/patches/linux-sanders-0006-wcn36xx-wcn3680-novht-fallback.patch
+@@ -0,0 +1,43 @@
++Subject: [PATCH] wcn36xx: WCN3680 non-VHT fallback
++
++Wi-Fi fix carried from the 7.2 sanders tree.
++
++---
++diff --git a/drivers/net/wireless/ath/wcn36xx/smd.c b/drivers/net/wireless/ath/wcn36xx/smd.c
++index 81c2a24b3..c33d028eb 100644
++--- a/drivers/net/wireless/ath/wcn36xx/smd.c
+++++ b/drivers/net/wireless/ath/wcn36xx/smd.c
++@@ -1449,7 +1449,18 @@ static int wcn36xx_smd_config_sta_v1(struct wcn36xx *wcn,
++ 	struct wcn36xx_hal_config_sta_req_msg_v1 msg_body;
++ 	struct wcn36xx_hal_config_sta_params_v1 *sta_params;
++ 
++-	if (wcn-&gt;rf_id == RF_IRIS_WCN3680) {
+++	/*
+++	 * Some WCN3680 firmwares (e.g. Prima-derived stock builds like API
+++	 * 1.5.1.2 on the Moto G5/G5s Plus) advertise the WCN3680 rf_id but
+++	 * do NOT actually grant DOT11AC (VHT) in the feature-caps exchange
+++	 * (see wcn36xx_smd_feature_caps_exchange()) — they reject the full
+++	 * VHT-sized V1 struct with HAL MEM_FAIL (5). Trust the capability
+++	 * the firmware actually granted instead of assuming every WCN3680
+++	 * supports VHT, and fall back to the same NOVHT-truncated V1
+++	 * layout already used for non-3680 chips.
+++	 */
+++	if (wcn-&gt;rf_id == RF_IRIS_WCN3680 &amp;&amp;
+++	    wcn36xx_firmware_get_feat_caps(wcn-&gt;fw_feat_caps, DOT11AC)) {
++ 		INIT_HAL_MSG_V1(msg_body, WCN36XX_HAL_CONFIG_STA_REQ);
++ 	} else {
++ 		INIT_HAL_MSG(msg_body, WCN36XX_HAL_CONFIG_STA_REQ);
++@@ -1628,7 +1639,12 @@ static int wcn36xx_smd_config_bss_v1(struct wcn36xx *wcn,
++ 	if (!msg_body)
++ 		return -ENOMEM;
++ 
++-	if (wcn-&gt;rf_id == RF_IRIS_WCN3680) {
+++	/* See the matching comment in wcn36xx_smd_config_sta_v1(): trust the
+++	 * firmware-granted DOT11AC capability instead of assuming every
+++	 * WCN3680 rf_id supports VHT.
+++	 */
+++	if (wcn-&gt;rf_id == RF_IRIS_WCN3680 &amp;&amp;
+++	    wcn36xx_firmware_get_feat_caps(wcn-&gt;fw_feat_caps, DOT11AC)) {
++ 		INIT_HAL_MSG_V1((*msg_body), WCN36XX_HAL_CONFIG_BSS_REQ);
++ 	} else {
++ 		INIT_HAL_MSG((*msg_body), WCN36XX_HAL_CONFIG_BSS_REQ);
+diff --git a/pkg/sanders/panel-status b/pkg/sanders/panel-status
+new file mode 100755
+index 0000000..3f2cd99
+--- /dev/null
++++ b/pkg/sanders/panel-status
+@@ -0,0 +1,239 @@
++#!/bin/sh
++# One screen on /dev/tty0, redrawn every 5 seconds. No top.
++trap '' HUP
++
++pidfile=/run/dashboard.pid
++if [ "$1" != once ] &amp;&amp; [ -f "$pidfile" ]; then
++	old=$(cat "$pidfile" 2&gt;/dev/null)
++	if [ -n "$old" ] &amp;&amp; [ "$old" != "$$" ] &amp;&amp; [ -d "/proc/$old" ]; then
++		state=$(awk '/^State:/{print $2}' /proc/$old/status 2&gt;/dev/null)
++		# A stopped copy is the previous dashboard. Take over.
++		if [ "$state" != "T" ]; then
++			exit 0
++		fi
++	fi
++fi
++echo $$ &gt; "$pidfile"
++
++echo 0 &gt; /sys/class/graphics/fb0/blank 2&gt;/dev/null
++printf '\033[?25l' &gt; /dev/tty0
++
++PREV_BUSY=0
++PREV_TOTAL=0
++PREV_RX=
++PREV_TX=
++PREV_IF=
++
++sample_cpu() {
++	set -- $(awk '/^cpu / { print $2, $3, $4, $5, $6, $7, $8, $9 }' /proc/stat)
++	BUSY=$(($1 + $2 + $3 + $6 + $7 + $8))
++	PREV_TOTAL_NOW=$((BUSY + $4 + $5))
++	if [ "$PREV_TOTAL" -gt 0 ]; then
++		db=$((BUSY - PREV_BUSY))
++		dt=$((PREV_TOTAL_NOW - PREV_TOTAL))
++		if [ "$dt" -gt 0 ]; then
++			CPU=$((db * 100 / dt))
++		else
++			CPU=0
++		fi
++	else
++		CPU=0
++	fi
++	PREV_BUSY=$BUSY
++	PREV_TOTAL=$PREV_TOTAL_NOW
++}
++
++draw() {
++	sample_cpu
++	set -- $(cut -d. -f1 /proc/uptime)
++	sec=$1
++	UP="$((sec / 3600))h $(((sec % 3600) / 60))m $((sec % 60))s"
++	LOAD=$(cut -d' ' -f1 /proc/loadavg)
++	PROCS=$(cut -d' ' -f4 /proc/loadavg)
++
++	set -- $(awk '/MemTotal/{t=$2} /MemAvailable/{a=$2} END { printf "%d %d", a/1024, t/1024 }' /proc/meminfo)
++	MEMFREE=$1
++	MEMTOTAL=$2
++	ROOT=$(df -k / | awk 'NR==2 { printf "%d", $4/1024 }')
++
++	BAT=$(cat /sys/class/power_supply/battery/capacity 2&gt;/dev/null)
++	CHG=$(cat /sys/class/power_supply/qcom-smbchg/status 2&gt;/dev/null)
++	[ -n "$BAT" ] || BAT=?
++	[ -n "$CHG" ] || CHG=unknown
++
++	TMAX=0
++	GPU=?
++	for z in /sys/class/thermal/thermal_zone*; do
++		[ -r "$z/temp" ] || continue
++		typ=$(cat "$z/type" 2&gt;/dev/null)
++		val=$(cat "$z/temp" 2&gt;/dev/null)
++		case $typ in
++		cpu*)
++			[ "$val" -gt "$TMAX" ] &amp;&amp; TMAX=$val
++			;;
++		gpu*)
++			GPU=$((val / 1000))
++			;;
++		esac
++	done
++	CPUT=$((TMAX / 1000))
++
++	if [ -d /sys/class/net/wlan0 ]; then
++		wst=$(cat /sys/class/net/wlan0/operstate 2&gt;/dev/null)
++		wip=$(ip addr show wlan0 2&gt;/dev/null | awk '/inet / { print $2; exit }')
++		WIFI="wlan0 $wst"
++		[ -n "$wip" ] &amp;&amp; WIFI="$WIFI  $wip"
++	else
++		WIFI="no wlan0"
++	fi
++
++	MODEM="not registered"
++	for d in /sys/class/remoteproc/remoteproc*; do
++		[ -r "$d/name" ] || continue
++		rn=$(cat "$d/name" 2&gt;/dev/null)
++		rs=$(cat "$d/state" 2&gt;/dev/null)
++		case $rn in
++		*modem*|*mss*|*4080000*)
++			MODEM="$rs"
++			;;
++		esac
++	done
++
++	# Optional key=value file written when a data session is up:
++	# apn= radio= reg= rssi= rsrp= rsrq=
++	APN=-
++	RADIO=-
++	REG=
++	RSSI=
++	RSRP=
++	RSRQ=
++	if [ -r /run/modem.status ]; then
++		while read -r line; do
++			case $line in
++			apn=*) APN=${line#apn=} ;;
++			radio=*) RADIO=${line#radio=} ;;
++			reg=*) REG=${line#reg=} ;;
++			rssi=*) RSSI=${line#rssi=} ;;
++			rsrp=*) RSRP=${line#rsrp=} ;;
++			rsrq=*) RSRQ=${line#rsrq=} ;;
++			esac
++		done &lt; /run/modem.status
++	fi
++	if [ -n "$REG" ]; then
++		RADIO="$RADIO $REG"
++	fi
++	SIG=-
++	if [ -n "$RSRP" ] || [ -n "$RSRQ" ] || [ -n "$RSSI" ]; then
++		SIG=
++		[ -n "$RSRP" ] &amp;&amp; SIG="$SIG rsrp $RSRP"
++		[ -n "$RSRQ" ] &amp;&amp; SIG="$SIG rsrq $RSRQ"
++		[ -n "$RSSI" ] &amp;&amp; SIG="$SIG rssi $RSSI"
++		SIG=${SIG# }
++	fi
++
++	MIF=
++	for cand in /sys/class/net/rmnet_ipa* /sys/class/net/rmnet* /sys/class/net/wwan*; do
++		[ -d "$cand" ] || continue
++		base=$(basename "$cand")
++		case $base in
++		lo|usb*|wlan*) continue ;;
++		esac
++		MIF=$base
++		break
++	done
++	IPV6=-
++	RATE=-
++	if [ -n "$MIF" ]; then
++		mst=$(cat /sys/class/net/$MIF/operstate 2&gt;/dev/null)
++		# IPA leaves operstate "unknown" after IFF_UP. The low
++		# flag bit is IFF_UP; that is the state the screen should show.
++		flags=$(cat /sys/class/net/$MIF/flags 2&gt;/dev/null)
++		case $mst in
++		up) ;;
++		*)
++			hex=${flags#0x}
++			last=${hex#${hex%?}}
++			case $last in
++			1|3|5|7|9|b|d|f|B|D|F) mst=up ;;
++			esac
++			;;
++		esac
++		MODEM="$MODEM $MIF $mst"
++		IPV6=$(ip addr show "$MIF" 2&gt;/dev/null | awk '/inet6 / &amp;&amp; $2 !~ /^fe80/ { print $2; exit }')
++		[ -n "$IPV6" ] || IPV6=-
++		rx=$(cat /sys/class/net/$MIF/statistics/rx_bytes 2&gt;/dev/null)
++		tx=$(cat /sys/class/net/$MIF/statistics/tx_bytes 2&gt;/dev/null)
++		if [ -n "$rx" ] &amp;&amp; [ -n "$tx" ] &amp;&amp; [ "$PREV_IF" = "$MIF" ] &amp;&amp; [ -n "$PREV_RX" ]; then
++			dr=$(( (rx - PREV_RX) / 5 ))
++			dx=$(( (tx - PREV_TX) / 5 ))
++			if [ "$dr" -ge 1024 ] || [ "$dx" -ge 1024 ]; then
++				RATE="rx $((dr / 1024)) KB/s  tx $((dx / 1024)) KB/s"
++			else
++				RATE="rx ${dr} B/s  tx ${dx} B/s"
++			fi
++		fi
++		PREV_RX=$rx
++		PREV_TX=$tx
++		PREV_IF=$MIF
++	else
++		PREV_RX=
++		PREV_TX=
++		PREV_IF=
++	fi
++
++	if [ -d /sys/class/net/usb0 ]; then
++		uop=$(cat /sys/class/net/usb0/operstate 2&gt;/dev/null)
++		uip=$(ip addr show usb0 2&gt;/dev/null | awk '/inet / { print $2; exit }')
++		USB="$uop"
++		[ -n "$uip" ] &amp;&amp; USB="$USB  $uip"
++	else
++		USB="down"
++	fi
++
++	out=/dev/tty0
++	[ -n "$DASH_OUT" ] &amp;&amp; out=$DASH_OUT
++	{
++		printf '\033[H\033[J'
++		cat &lt;&lt; 'LOGO'
++             _._            
++           e/` '\,.eo-__.   
++          '/.' .|_/e--. '\e 
++    ,;-o-.'|`  //e    e\ |` 
++  ./' ,e0\o   //-o.__. ,. \'
++ ./` /' -/e   e\o_/___.  \|'
++ e|`/`,o-o\  /v-/e_.  '\. \.
++'/  ._e._, \ //    \`  \e |'
++'|'"/     \.V |    `|' `|'|`
++`|e`|'    | # /    `|.  |`|`
++e|` `    /\- ,\    e|'  '\` 
++ '`    _/  / / \     `  `|' 
++   .,wW'^^^//;^-^;^;w_      
++LOGO
++		echo
++		printf '%-8s %s\n' kernel "$(uname -r)"
++		printf '%-8s %s\n' up "$UP"
++		printf '%-8s %s%%   load %s   %s\n' cpu "$CPU" "$LOAD" "$PROCS"
++		printf '%-8s %s / %s MB free\n' mem "$MEMFREE" "$MEMTOTAL"
++		printf '%-8s %s MB free\n' root "$ROOT"
++		echo
++		printf '%-8s %s%% %s\n' battery "$BAT" "$CHG"
++		printf '%-8s cpu %sC   gpu %sC\n' temp "$CPUT" "$GPU"
++		echo
++		printf '%-8s %s\n' wifi "$WIFI"
++		printf '%-8s %s\n' modem "$MODEM"
++		printf '%-8s %s\n' apn "$APN"
++		printf '%-8s %s\n' signal "$SIG"
++		printf '%-8s %s\n' ipv6 "$IPV6"
++		printf '%-8s %s\n' rate "$RATE"
++		printf '%-8s %s\n' usb "$USB"
++	} &gt; "$out"
++}
++
++draw
++if [ "$1" = once ]; then
++	exit 0
++fi
++while true; do
++	sleep 5
++	draw
++done
+diff --git a/pkg/sanders/qmi-wds6.c b/pkg/sanders/qmi-wds6.c
+index 5ce70de..0194f51 100644
+--- a/pkg/sanders/qmi-wds6.c
++++ b/pkg/sanders/qmi-wds6.c
+@@ -23,6 +23,7 @@
+ #define WDS_GET      0x002d
+ #define WDS_FAMILY   0x004d
+ #define WDS_BIND_MUX 0x00a2
++#define WDS_BIND_SUB 0x00af
+ #define WDA_SET_FMT  0x0020
+ #define DPM_OPEN     0x0020
+ #define IP_IPV6      6
+@@ -1027,13 +1028,13 @@ int main(void)
+ 			iface = candidates[c];
+ 			n = dpm_open_body(body, iface, rx, tx);
+ 			snprintf(label, sizeof(label),
+-				 "dpm-open-port iface %u rx %u tx %u", iface, rx, tx);
++				 "dpm-open-port iface %u modem-rx %u modem-tx %u", iface, tx, rx);
+ 			rc = call(sock, dpm_node, dpm_port, &amp;txn, DPM_OPEN,
+ 				  body, n, reply, sizeof(reply), 8, label);
+ 			if (rc == 19) {
+ 				n = dpm_hw_only(body, iface, rx, tx);
+ 				snprintf(label, sizeof(label),
+-					 "dpm-open-hw iface %u rx %u tx %u", iface, rx, tx);
++					 "dpm-open-hw iface %u modem-rx %u modem-tx %u", iface, tx, rx);
+ 				rc = call(sock, dpm_node, dpm_port, &amp;txn, DPM_OPEN,
+ 					  body, n, reply, sizeof(reply), 8, label);
+ 			}
+@@ -1093,6 +1094,14 @@ int main(void)
+ 	if (!bound)
+ 		printf("bind-mux failed on every endpoint; starting anyway\n");
+ 
++	/* Bind this WDS client to the primary SIM subscription. The
++	 * msm8953 QRTR setups that carry data (vintage_net_qmi on FP3+) do
++	 * this before Start Network; best effort, older firmware lacks it.
++	 */
++	n = put_u32(body, 0x01, 1);
++	call(sock, wds_node, wds_port, &amp;txn, WDS_BIND_SUB, body, n,
++	     reply, sizeof(reply), 8, "bind-subscription primary");
++
+ 	n = put_u8(body, 0x01, family);
+ 	call(sock, wds_node, wds_port, &amp;txn, WDS_FAMILY, body, n,
+ 	     reply, sizeof(reply), 8, "set-ip-family ipv6");
+</pre>
