@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>lin0 1600d13</title>
+<meta name="color-scheme" content="light dark">
+<link rel=icon href=data:,>
+<style>pre{width:52ch;margin:2ch auto;white-space:pre-wrap}a{color:#ff00ff}</style>
+<pre>
+<a href=index.html>lin0</a> / <b>commit</b>
+
+<a href=log.html>log</a> | <a href=tree.html>tree</a> | <a href=refs.html>refs</a>
+
+commit 1600d13
+parent <a href=commit-70833ac.html>70833ac</a> 
+author Brian Mayer &lt;bleemayer@gmail.com&gt;
+date   2026-12-07T17:05:39-03:00
+
+    sanders: stop the IPA from freezing and from clobbering modem filters.
+
+    - ipa_flt_apply() no longer rewrites filter slots of modem pipes 6+;
+      after boot the modem writes its own downlink filter on pipe 6, and
+      overwriting it sent the downlink back to the modem.
+    - Setup-time filter bitmap is 0x1FFFFF as downstream writes it, not
+      0x3fffff.
+    - Uplink rules from INSTALL_FILTER use the modem's rule_eq_bitmap as
+      en_rule, as downstream does.
+    - Head-of-line drop on consumer pipes with no ring (0, 1, 10, 12, 14,
+      15). The modem's route table 3 sends some traffic to pipe 0, and one
+      such packet stalled the whole IPA in both directions.
+    - qmi-wds6 logs the modem's WDS packet statistics every 5 s to
+      /var/log/wds-stats.txt; qmap-send takes header bytes and a source
+      address.
+    
+    Uplink packets now drain, but the modem still forwards none of them
+    (WDS tx_ok stays at 1): they fall through to its catch-all route,
+    which lacks the PDN metadata match.
+    
+    Co-Authored-By: Claude Opus 5.5 &lt;noreply@anthropic.com&gt;
+
+<a href=tree-1600d13.html>tree</a>
+
+<b>diff</b>
+
+diff --git a/pkg/sanders/ipa/ipa_modem.c b/pkg/sanders/ipa/ipa_modem.c
+index b35b23f..edbc59d 100644
+--- a/pkg/sanders/ipa/ipa_modem.c
++++ b/pkg/sanders/ipa/ipa_modem.c
+@@ -180,6 +180,24 @@ static void ipa_wan_cons_setup(struct ipa *ipa, u32 wan_ep, u32 lan_ep,
+ 	if (have_lan)
+ 		ipa_wan_quiet(ipa, lan_ep);
+ 
++	/* Consumer pipes with no ring on this phone: USB 0, test 1/15,
++	 * DPL 10, decomp 12/14. The modem's route table 3 sends some
++	 * traffic to pipe 0 (tethering). Without head-of-line drop one
++	 * such packet stalls the whole IPA, downlink included. Downstream
++	 * enables HOLB on USB_CONS for the same reason.
++	 */
++	{
++		static const u8 unused_cons[] = { 0, 1, 10, 12, 14, 15 };
++		u32 k;
++
++		for (k = 0; k &lt; ARRAY_SIZE(unused_cons); k++) {
++			u32 n = unused_cons[k];
++
++			iowrite32(0, r + ipa_reg_endp_init_hol_block_timer_n_offset(v, n));
++			iowrite32(1, r + ipa_reg_endp_init_hol_block_en_n_offset(v, n));
++		}
++	}
++
+ 	if (!caf) {
+ 		ipa_wan_quiet(ipa, wan_ep);
+ 	} else {
+@@ -379,6 +397,15 @@ static void ipa_flt_apply(struct ipa *ipa)
+ 			 */
+ 			if (n == 5 &amp;&amp; READ_ONCE(ipa_flt_modem_owned))
+ 				continue;
++			/* Slot n (n &gt;= 1) is pipe n - 1. Pipes 6 and up
++			 * belong to the modem, which writes its own
++			 * (downlink) filters there after it boots. This
++			 * runs after the modem is up, so leave them alone;
++			 * downstream only writes them at init. Clobbering
++			 * pipe 6 sent the downlink back to the modem.
++			 */
++			if (n &gt;= 7)
++				continue;
+ 
+ 			memcpy(base + off + 4 + n * 4, &amp;ptr, 4);
+ 		}
+diff --git a/pkg/sanders/ipa/ipa_qmi_filter.c b/pkg/sanders/ipa/ipa_qmi_filter.c
+index 1eb5132..9dd4be1 100644
+--- a/pkg/sanders/ipa/ipa_qmi_filter.c
++++ b/pkg/sanders/ipa/ipa_qmi_filter.c
+@@ -423,9 +423,10 @@ static __maybe_unused u8 *ipa_flt_one(u8 *p, const struct ipa_flt_saved *rule)
+ 
+ 	p = ipa_flt_w32(p, 0);
+ 	p = ipa_flt_eq(p, r, &amp;bits);
++	/* Downstream uses the modem's bitmap as en_rule as is. */
+ 	if (bits != r-&gt;rule_eq_bitmap)
+ 		ipa_flt_bad++;
+-	word = bits;
++	word = r-&gt;rule_eq_bitmap;
+ 	word |= (rule-&gt;spec.filter_action &amp; 0x1f) &lt;&lt; 16;
+ 	word |= (rt &amp; 0x1f) &lt;&lt; 21;
+ 	word |= 1u &lt;&lt; 26;
+diff --git a/pkg/sanders/ipa/ipa_table.c b/pkg/sanders/ipa/ipa_table.c
+index e16a7b4..05139a1 100644
+--- a/pkg/sanders/ipa/ipa_table.c
++++ b/pkg/sanders/ipa/ipa_table.c
+@@ -817,8 +817,12 @@ int ipa_table_init(struct ipa *ipa)
+ 	 * it left one position.  (Bit 0 repesents global filtering,
+ 	 * which is possible but not used.)
+ 	 */
++	/* Downstream _ipa_init_flt4_v2(): (0xFFFFF &lt;&lt; 1) | 1, global plus
++	 * pipes 0..19, which is what fits the 22-word table. Shifting the
++	 * 21-bit soft map gave 0x3fffff.
++	 */
+ 	if (version &lt;= IPA_VERSION_2_6L)
+-		filter_map |= 1;
++		filter_map = (0xFFFFFull &lt;&lt; 1) | 1;
+ 
+ 	virt = ipa_table_write(version, virt, filter_map);
+ 
+diff --git a/pkg/sanders/qmap-send.c b/pkg/sanders/qmap-send.c
+index ee35837..8040726 100644
+--- a/pkg/sanders/qmap-send.c
++++ b/pkg/sanders/qmap-send.c
+@@ -1,6 +1,6 @@
+ /* Send one QMAP (mux 1) frame holding an IPv6/UDP packet on rmnet_ipa0.
+  * Test tool for the IPA uplink path; needs no data session.
+- * usage: qmap-send [ifname [byte0 [byte1]]]   (QMAP header bytes, hex)
++ * usage: qmap-send [ifname [byte0 [byte1 [src-ipv6]]]]   (QMAP header bytes, hex)
+  */
+ #include &lt;stdlib.h&gt;
+ #include &lt;arpa/inet.h&gt;
+@@ -41,6 +41,10 @@ int main(int argc, char **argv)
+ 	f[46] = 0x00; f[47] = 0x09;	/* dport 9 (discard) */
+ 	f[48] = plen &gt;&gt; 8; f[49] = plen &amp; 0xff;
+ 	memcpy(f + 52, "IPATEST!", 8);
++	if (argc &gt; 4 &amp;&amp; inet_pton(AF_INET6, argv[4], f + 12) != 1) {
++		fprintf(stderr, "bad source address %s\n", argv[4]);
++		return 1;
++	}
+ 
+ 	fd = socket(AF_PACKET, SOCK_DGRAM, htons(ETH_P_MAP));
+ 	if (fd &lt; 0) {
+diff --git a/pkg/sanders/qmi-wds6.c b/pkg/sanders/qmi-wds6.c
+index e0efb77..5968fd1 100644
+--- a/pkg/sanders/qmi-wds6.c
++++ b/pkg/sanders/qmi-wds6.c
+@@ -879,7 +879,66 @@ static int take_ipv6(const uint8_t *buf, int n)
+ 	return 0;
+ }
+ 
+-static void hold_client(int sock)
++#define WDS_PKT_STATS 0x0024
++
++/* Modem-side packet counters for this client's bearer, appended to
++ * /var/log/wds-stats.txt every 5 s. tx is uplink the modem received
++ * from the AP and sent, rx is downlink from the network.
++ */
++static void log_stats(int sock, uint32_t node, uint32_t port, uint16_t txn)
++{
++	static const struct { uint8_t t; const char *name; } f[] = {
++		{ 0x10, "tx_ok" }, { 0x11, "rx_ok" }, { 0x12, "tx_err" },
++		{ 0x13, "rx_err" }, { 0x1d, "tx_drop" }, { 0x1e, "rx_drop" },
++	};
++	uint8_t body[16], reply[512];
++	const uint8_t *p, *end;
++	FILE *out;
++	int n, i;
++
++	n = put_u32(body, 0x01, 0x3ff);
++	set_timeout(sock, 3);
++	n = transact(sock, node, port, txn, WDS_PKT_STATS, body, n,
++		     reply, sizeof(reply));
++	out = fopen("/var/log/wds-stats.txt", "a");
++	if (!out)
++		return;
++	{
++		FILE *u = fopen("/proc/uptime", "r");
++		char up[32] = "?";
++		if (u) {
++			if (fscanf(u, "%31s", up) != 1)
++				up[0] = 0;
++			fclose(u);
++		}
++		fprintf(out, "%s", up);
++	}
++	if (n &lt;= (int)sizeof(struct qmi_hdr)) {
++		fprintf(out, " no-reply\n");
++		fclose(out);
++		return;
++	}
++	p = reply + sizeof(struct qmi_hdr);
++	end = reply + n;
++	while (p + 3 &lt;= end) {
++		uint8_t t = p[0];
++		uint16_t ln = ru16(p + 1);
++		p += 3;
++		if (p + ln &gt; end)
++			break;
++		for (i = 0; i &lt; (int)(sizeof(f) / sizeof(f[0])); i++)
++			if (f[i].t == t &amp;&amp; ln &gt;= 4)
++				fprintf(out, " %s %u", f[i].name, ru32(p));
++		if ((t == 0x19 || t == 0x1a) &amp;&amp; ln &gt;= 8)
++			fprintf(out, " %s %u", t == 0x19 ? "tx_bytes" : "rx_bytes",
++				ru32(p));
++		p += ln;
++	}
++	fprintf(out, "\n");
++	fclose(out);
++}
++
++static void hold_client(int sock, uint32_t node, uint32_t port, uint16_t txn)
+ {
+ 	pid_t pid = fork();
+ 	FILE *f;
+@@ -906,8 +965,10 @@ static void hold_client(int sock)
+ 	close(0);
+ 	close(1);
+ 	close(2);
+-	for (;;)
+-		pause();
++	for (;;) {
++		log_stats(sock, node, port, txn++);
++		sleep(5);
++	}
+ }
+ 
+ int main(void)
+@@ -1056,6 +1117,6 @@ int main(void)
+ 			take_ipv6(saved, gn);
+ 		}
+ 	}
+-	hold_client(sock);
++	hold_client(sock, wds_node, wds_port, txn);
+ 	return 0;
+ }
+</pre>
