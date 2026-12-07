@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>lin0 ac4a837</title>
+<meta name="color-scheme" content="light dark">
+<link rel=icon href=data:,>
+<style>pre{width:52ch;margin:2ch auto;white-space:pre-wrap}a{color:#ff00ff}</style>
+<pre>
+<a href=index.html>lin0</a> / <b>commit</b>
+
+<a href=log.html>log</a> | <a href=tree.html>tree</a> | <a href=refs.html>refs</a>
+
+commit ac4a837
+parent <a href=commit-7b10a2e.html>7b10a2e</a> 
+author Brian Mayer &lt;bleemayer@gmail.com&gt;
+date   2026-12-07T17:30:24-03:00
+
+    sanders: send INIT_COMPLETE on v2 and fix the DPM pipe order.
+
+    - ipa_qmi.c: on IPA v2.x send MASTER_DRIVER_INIT_COMPLETE once
+      INIT_MODEM_DRIVER is answered and the modem registered for
+      indications, as downstream ipa_qmi_service.c does. It used to wait
+      for a uC event that never comes on a cold boot, so the indication
+      was never sent. Send it to the client that registered.
+    - qmi-wds6: DPM hardware port is {ep, consumer, producer} = {.., 4, 5}
+      (downstream RMNET_IOCTL_GET_EP_PAIR); it was sent swapped. QMI_AGG=5
+      selects QMAP data format. QMAP no longer resets the SoC.
+    - Debug parameters tx_quiet (leave pipe 4 STATUS alone, so IPA packet
+      status can be turned on) and rx_log (RX hex dumps per open).
+    
+    With pipe 4 status on, uplink packets are filtered and routed to the
+    modem consumer pipe 8 (status opcode SUSPENDED_PACKET): the modem keeps
+    pipe 8 suspended, so uplink is dropped, and no downlink enters the IPA.
+    
+    Co-Authored-By: Claude Opus 5.5 &lt;noreply@anthropic.com&gt;
+
+<a href=tree-ac4a837.html>tree</a>
+
+<b>diff</b>
+
+diff --git a/pkg/sanders/ipa/bam.c b/pkg/sanders/ipa/bam.c
+index f4c08a6..176a37d 100644
+--- a/pkg/sanders/ipa/bam.c
++++ b/pkg/sanders/ipa/bam.c
+@@ -31,6 +31,12 @@
+ static void bam_rx_free(void);
+ static int bam_arm_rx_pipe(struct ipa_dma *bam, u32 channel_id);
+ void ipa_mark(const char *msg);
++
++/* How many RX buffers per open to hex-dump to the kernel log. */
++static unsigned int bam_rx_log = 4;
++module_param_named(rx_log, bam_rx_log, uint, 0644);
++MODULE_PARM_DESC(rx_log, "RX buffers to hex-dump per open");
++
+ void ipa_mark_routes_dev(struct net_device *netdev);
+ 
+ /**
+@@ -762,7 +768,7 @@ static void bam_rx_deliver(struct bam_rx_state *rx, u8 *buf, u32 desc_len)
+ 	u8 qmap[4];
+ 	static bool routes_marked;
+ 
+-	if (rx-&gt;delivered &lt; 4) {
++	if (rx-&gt;delivered &lt; READ_ONCE(bam_rx_log)) {
+ 		char hex[80 * 2 + 1];
+ 		char note[320];
+ 		u32 n, i;
+diff --git a/pkg/sanders/ipa/ipa_modem.c b/pkg/sanders/ipa/ipa_modem.c
+index edbc59d..48d5c20 100644
+--- a/pkg/sanders/ipa/ipa_modem.c
++++ b/pkg/sanders/ipa/ipa_modem.c
+@@ -140,6 +140,14 @@ MODULE_PARM_DESC(wan_caf, "Program pipe 5 like CAF APPS_WAN_CONS (aggregation +
+ 
+ static bool ipa_wan_cons_done;
+ 
++/* 1 (default): keep pipe 4 STATUS/AGGR/CFG at 0 on every transmit, as
++ * before. 0: leave them, e.g. to turn on pipe 4 status with reg_poke.
++ * /sys/module/ipa/parameters/tx_quiet
++ */
++static bool ipa_tx_quiet = true;
++module_param_named(tx_quiet, ipa_tx_quiet, bool, 0644);
++MODULE_PARM_DESC(tx_quiet, "Clear pipe 4 STATUS/AGGR/CFG on every transmit");
++
+ /* Experiment: -1 (default) leaves pipe 4 in BASIC mode (filter, route,
+  * header insertion). 0..19 puts pipe 4 in DMA mode to that pipe, which
+  * skips all rule and header fetches. Applied on the next transmit.
+@@ -686,7 +694,8 @@ void ipa_wan_path(struct ipa *ipa)
+ 	if (!tx)
+ 		return;
+ 	ep = tx-&gt;endpoint_id;
+-	ipa_wan_quiet(ipa, ep);
++	if (READ_ONCE(ipa_tx_quiet))
++		ipa_wan_quiet(ipa, ep);
+ 	hdr = ipa_header_size_encoded(ipa-&gt;version, 4);
+ 	hdr |= HDR_OFST_METADATA_VALID_FMASK;
+ 	hdr |= ipa_metadata_offset_encoded(ipa-&gt;version, 0);
+diff --git a/pkg/sanders/ipa/ipa_qmi.c b/pkg/sanders/ipa/ipa_qmi.c
+index 61372f5..fc00e19 100644
+--- a/pkg/sanders/ipa/ipa_qmi.c
++++ b/pkg/sanders/ipa/ipa_qmi.c
+@@ -86,12 +86,20 @@
+ 
+ #define QMI_INIT_DRIVER_TIMEOUT		60000	/* A minute in milliseconds */
+ 
++/* Address of the modem client that sent INDICATION_REGISTER to our
++ * server. Downstream sends the indication on that connection
++ * (curr_conn), not to the modem's own IPA server address.
++ */
++static struct sockaddr_qrtr ipa_ind_sq;
++static bool ipa_ind_sq_valid;
++
+ /* Send an INIT_COMPLETE indication message to the modem */
+ static void ipa_server_init_complete(struct ipa_qmi *ipa_qmi)
+ {
+ 	struct ipa *ipa = container_of(ipa_qmi, struct ipa, qmi);
+ 	struct qmi_handle *qmi = &amp;ipa_qmi-&gt;server_handle;
+-	struct sockaddr_qrtr *sq = &amp;ipa_qmi-&gt;modem_sq;
++	struct sockaddr_qrtr *sq = ipa_ind_sq_valid ? &amp;ipa_ind_sq :
++				   &amp;ipa_qmi-&gt;modem_sq;
+ 	struct ipa_init_complete_ind ind = { };
+ 	int ret;
+ 
+@@ -101,11 +109,15 @@ static void ipa_server_init_complete(struct ipa_qmi *ipa_qmi)
+ 	ret = qmi_send_indication(qmi, sq, IPA_QMI_INIT_COMPLETE,
+ 				   IPA_QMI_INIT_COMPLETE_IND_SZ,
+ 				   ipa_init_complete_ind_ei, &amp;ind);
+-	if (ret)
++	if (ret) {
+ 		dev_err(&amp;ipa-&gt;pdev-&gt;dev,
+ 			"error %d sending init complete indication\n", ret);
+-	else
++	} else {
+ 		ipa_qmi-&gt;indication_sent = true;
++		dev_info(&amp;ipa-&gt;pdev-&gt;dev,
++			 "INIT_COMPLETE indication sent to %u:%u\n",
++			 sq-&gt;sq_node, sq-&gt;sq_port);
++	}
+ }
+ 
+ /* If requested (and not already sent) send the INIT_COMPLETE indication */
+@@ -203,6 +215,10 @@ static void ipa_server_indication_register(struct qmi_handle *qmi,
+ 				IPA_QMI_INDICATION_REGISTER_RSP_SZ,
+ 				ipa_indication_register_rsp_ei, &amp;rsp);
+ 	if (!ret) {
++		ipa_ind_sq = *sq;
++		ipa_ind_sq_valid = true;
++		dev_info(&amp;ipa-&gt;pdev-&gt;dev, "INDICATION_REGISTER from %u:%u\n",
++			 sq-&gt;sq_node, sq-&gt;sq_port);
+ 		ipa_qmi-&gt;indication_requested = true;
+ 		ipa_qmi_ready(ipa_qmi);		/* We might be ready now */
+ 	} else {
+@@ -673,7 +689,14 @@ static void ipa_client_init_driver_work(struct work_struct *work)
+ 			 * again. initial_boot is cleared first so ready()
+ 			 * does not wait for an indication this boot skips.
+ 			 */
+-			if (ssr &amp;&amp; ipa-&gt;version &lt;= IPA_VERSION_2_6L)
++			/* Downstream v2 (ipa_qmi_service.c) sends
++			 * MASTER_DRIVER_INIT_COMPLETE once INIT_MODEM_DRIVER
++			 * is answered and the modem registered for
++			 * indications; it does not wait for the uC. Waiting
++			 * here meant it was never sent on a cold boot, and
++			 * the modem kept its consumer pipe 8 suspended.
++			 */
++			if (ipa-&gt;version &lt;= IPA_VERSION_2_6L)
+ 				ipa_qmi-&gt;uc_ready = true;
+ 			ipa_qmi-&gt;initial_boot = false;
+ 			ipa_qmi_ready(ipa_qmi);
+diff --git a/pkg/sanders/qmi-wds6.c b/pkg/sanders/qmi-wds6.c
+index 5968fd1..5ce70de 100644
+--- a/pkg/sanders/qmi-wds6.c
++++ b/pkg/sanders/qmi-wds6.c
+@@ -517,11 +517,16 @@ static int dpm_hw_only(uint8_t *body, uint32_t iface, uint32_t rx, uint32_t tx)
+ 	uint8_t elem[32];
+ 	int e = 0;
+ 
++	/* dpm_hw_data_port_info: ep_id, consumer_pipe_num, producer_pipe_num.
++	 * Downstream rmnet_ipa RMNET_IOCTL_GET_EP_PAIR gives consumer =
++	 * APPS_LAN_WAN_PROD (tx, 4) and producer = APPS_WAN_CONS (rx, 5).
++	 * This used to send rx first, the pipes swapped.
++	 */
+ 	elem[e++] = 1;
+ 	e += put_u32_raw(elem + e, EP_EMBEDDED);
+ 	e += put_u32_raw(elem + e, iface);
+-	e += put_u32_raw(elem + e, rx);
+ 	e += put_u32_raw(elem + e, tx);
++	e += put_u32_raw(elem + e, rx);
+ 	return put_tlv(body, 0x11, elem, e);
+ }
+ 
+@@ -975,7 +980,7 @@ int main(void)
+ {
+ 	uint32_t wds_node = 0, wds_port = 0, wda_node = 0, wda_port = 0;
+ 	uint32_t dpm_node = 0, dpm_port = 0;
+-	uint32_t rx = 5, tx = 4, iface = 0, opened = 0;
++	uint32_t rx = 5, tx = 4, iface = 0, opened = 0, agg = 0;
+ 	uint32_t candidates[4];
+ 	int nc = 0, c, dpm_ok = 0;
+ 	uint8_t body[256];
+@@ -987,6 +992,8 @@ int main(void)
+ 	struct ep_info ep;
+ 
+ 	setvbuf(stdout, NULL, _IOLBF, 0);
++	if (getenv("QMI_AGG"))
++		agg = (uint32_t)strtoul(getenv("QMI_AGG"), NULL, 0);
+ 	printf("ipv6-only apn %s mux %u\n", apn, MUX_ID);
+ 	if (!read_u32_file("/sys/class/net/rmnet_ipa0/device/modem/rx_endpoint_id", &amp;rx))
+ 		printf("rx endpoint %u\n", rx);
+@@ -1053,12 +1060,15 @@ int main(void)
+ 			/* Aggregation off. QMAP and QMAP v3 both made the
+ 			 * modem reset the SoC a few seconds after the bearer.
+ 			 */
+-			n += put_u32(body + n, 0x12, 0);
+-			n += put_u32(body + n, 0x13, 0);
++			/* QMI_AGG=5 selects QMAP for uplink and downlink,
++			 * as stock rmnet over IPA uses. Default 0 (none).
++			 */
++			n += put_u32(body + n, 0x12, agg);
++			n += put_u32(body + n, 0x13, agg);
+ 			n += put_tlv(body + n, 0x17, &amp;ep, sizeof(ep));
+ 			snprintf(label, sizeof(label),
+-				 "set-data-format raw-ip no-aggregation iface %u",
+-				 iface);
++				 "set-data-format raw-ip aggregation %u iface %u",
++				 agg, iface);
+ 			call(sock, wda_node, wda_port, &amp;txn, WDA_SET_FMT,
+ 			     body, n, reply, sizeof(reply), 8, label);
+ 		}
+</pre>
