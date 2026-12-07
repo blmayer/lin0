@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>lin0 716ea21</title>
+<meta name="color-scheme" content="light dark">
+<link rel=icon href=data:,>
+<style>pre{width:52ch;margin:2ch auto;white-space:pre-wrap}a{color:#ff00ff}</style>
+<pre>
+<a href=index.html>lin0</a> / <b>commit</b>
+
+<a href=log.html>log</a> | <a href=tree.html>tree</a> | <a href=refs.html>refs</a>
+
+commit 716ea21
+parent <a href=commit-551f170.html>551f170</a> 
+author Brian Mayer &lt;bleemayer@gmail.com&gt;
+date   2026-12-07T20:25:03-03:00
+
+    Build every kernel.org target on Linux 7.3.8; sanders fixes.
+
+    - LINUXVER 6.13.3 -&gt; 7.3.8, and x86_64-generic follows LINUXVER (was
+      7.2.12). The generic download rules only exist when the versions
+      differ, so they no longer duplicate the LINUXVER ones.
+    - Configs: 7.x gates legacy iptables behind NETFILTER_XTABLES_LEGACY
+      and legacy ebtables behind BRIDGE_NF_EBTABLES_LEGACY; enable them
+      where iptables/ebtables were in use. TINYDRM_ST7586/ST7735R moved to
+      drm/sitronix as DRM_ST7586/DRM_ST7735R. Checked with olddefconfig
+      against each platform's previous kernel; what is left differing is
+      removed or made automatic upstream.
+    - sanders dts: memshare client 1 (requested by the modem at boot).
+    - panel-status picks the battery and charger by power_supply type, so
+      the 7.3 names (qcom-battery, qcom-smbchg-usb) work.
+    - pkg/sanders/poke.c: /dev/mem word writer used for IPA debugging.
+    
+    Co-Authored-By: Claude Opus 5.5 &lt;noreply@anthropic.com&gt;
+
+<a href=tree-716ea21.html>tree</a>
+
+<b>diff</b>
+
+diff --git a/Makefile b/Makefile
+index 4be37ce..08eb348 100644
+--- a/Makefile
++++ b/Makefile
+@@ -8,16 +8,16 @@ SHELL := /bin/sh
+ .SHELLFLAGS := -ec
+ 
+ MUSLVER    := 1.2.6
+-LINUXVER   := 6.13.3
++LINUXVER   := 7.3.8
+ MAKEVER    := 4.4.1
+ MKSHVER    := R59c
+ BEARSSLVER  := 0.6
+ LIBTLS_BEARSSL_MAJOR := 33
+ 
+ MUSLURL    := https://musl.libc.org/releases/musl-$(MUSLVER).tar.gz
+-LINUXURL   := https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-$(LINUXVER).tar.xz
+-# Generic PC/VM kernel tracks current stable (other platforms keep LINUXVER).
+-GENERIC_LINUXVER := 7.2.12
++LINUXURL   := https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-$(LINUXVER).tar.xz
++# All kernel.org platforms build the same stable release.
++GENERIC_LINUXVER := $(LINUXVER)
+ GENERIC_LINUXURL := https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-$(GENERIC_LINUXVER).tar.xz
+ TCCURL     := https://repo.or.cz/tinycc.git
+ TOYBOXURL  := https://github.com/landley/toybox.git
+@@ -153,12 +153,14 @@ build/linux-$(LINUXVER).tar.xz:
+ build/linux-$(LINUXVER)/Makefile: build/linux-$(LINUXVER).tar.xz
+ 	tar xf $&lt; -C build
+ 
++ifneq ($(GENERIC_LINUXVER),$(LINUXVER))
+ build/linux-$(GENERIC_LINUXVER).tar.xz:
+ 	mkdir -p build
+ 	curl -fsSL -o $@ "$(GENERIC_LINUXURL)"
+ 
+ build/linux-$(GENERIC_LINUXVER)/Makefile: build/linux-$(GENERIC_LINUXVER).tar.xz
+ 	tar xf $&lt; -C build
++endif
+ 
+ define fetch_git
+ build/$(1)/.git:
+diff --git a/configs/hpelitedesk-linux.config b/configs/hpelitedesk-linux.config
+index 6484215..dd438e2 100644
+--- a/configs/hpelitedesk-linux.config
++++ b/configs/hpelitedesk-linux.config
+@@ -6137,3 +6137,5 @@ CONFIG_MEMTEST=y
+ #
+ # end of Rust hacking
+ # end of Kernel hacking
++# iptables legacy is gated by this since 7.x
++CONFIG_NETFILTER_XTABLES_LEGACY=y
+diff --git a/configs/m1mac-linux.config b/configs/m1mac-linux.config
+index 175c86d..be10ee1 100644
+--- a/configs/m1mac-linux.config
++++ b/configs/m1mac-linux.config
+@@ -5073,8 +5073,8 @@ CONFIG_DRM_DW_MIPI_DSI=y
+ # CONFIG_TINYDRM_ILI9486 is not set
+ # CONFIG_TINYDRM_MI0283QT is not set
+ # CONFIG_TINYDRM_REPAPER is not set
+-# CONFIG_TINYDRM_ST7586 is not set
+-# CONFIG_TINYDRM_ST7735R is not set
++# CONFIG_DRM_ST7586 is not set
++# CONFIG_DRM_ST7735R is not set
+ CONFIG_DRM_PL111=m
+ # CONFIG_DRM_XEN_FRONTEND is not set
+ # CONFIG_DRM_LIMA is not set
+@@ -8637,3 +8637,5 @@ CONFIG_MEMTEST=y
+ #
+ # end of Rust hacking
+ # end of Kernel hacking
++# iptables legacy is gated by this since 7.x
++CONFIG_NETFILTER_XTABLES_LEGACY=y
+diff --git a/configs/pinebookpro-linux.config b/configs/pinebookpro-linux.config
+index 4488a81..50fd9cc 100644
+--- a/configs/pinebookpro-linux.config
++++ b/configs/pinebookpro-linux.config
+@@ -5070,8 +5070,8 @@ CONFIG_DRM_DW_MIPI_DSI=y
+ # CONFIG_TINYDRM_ILI9486 is not set
+ # CONFIG_TINYDRM_MI0283QT is not set
+ # CONFIG_TINYDRM_REPAPER is not set
+-# CONFIG_TINYDRM_ST7586 is not set
+-# CONFIG_TINYDRM_ST7735R is not set
++# CONFIG_DRM_ST7586 is not set
++# CONFIG_DRM_ST7735R is not set
+ CONFIG_DRM_PL111=m
+ # CONFIG_DRM_XEN_FRONTEND is not set
+ # CONFIG_DRM_LIMA is not set
+@@ -8634,3 +8634,5 @@ CONFIG_MEMTEST=y
+ #
+ # end of Rust hacking
+ # end of Kernel hacking
++# iptables legacy is gated by this since 7.x
++CONFIG_NETFILTER_XTABLES_LEGACY=y
+diff --git a/configs/rpi-cm5io-linux.config b/configs/rpi-cm5io-linux.config
+index 63c888b..34d1ceb 100644
+--- a/configs/rpi-cm5io-linux.config
++++ b/configs/rpi-cm5io-linux.config
+@@ -4862,8 +4862,8 @@ CONFIG_TINYDRM_ILI9341=m
+ CONFIG_TINYDRM_ILI9486=m
+ CONFIG_TINYDRM_MI0283QT=m
+ CONFIG_TINYDRM_REPAPER=m
+-CONFIG_TINYDRM_ST7586=m
+-CONFIG_TINYDRM_ST7735R=m
++CONFIG_DRM_ST7586=m
++CONFIG_DRM_ST7735R=m
+ # CONFIG_DRM_PL111 is not set
+ # CONFIG_DRM_LIMA is not set
+ # CONFIG_DRM_PANFROST is not set
+@@ -8249,3 +8249,5 @@ CONFIG_ARCH_USE_MEMTEST=y
+ #
+ # end of Rust hacking
+ # end of Kernel hacking
++# iptables legacy is gated by this since 7.x
++CONFIG_NETFILTER_XTABLES_LEGACY=y
+diff --git a/configs/rpi3bplus-linux.config b/configs/rpi3bplus-linux.config
+index 3f181b3..e303a82 100644
+--- a/configs/rpi3bplus-linux.config
++++ b/configs/rpi3bplus-linux.config
+@@ -4778,8 +4778,8 @@ CONFIG_TINYDRM_ILI9341=m
+ CONFIG_TINYDRM_ILI9486=m
+ CONFIG_TINYDRM_MI0283QT=m
+ CONFIG_TINYDRM_REPAPER=m
+-CONFIG_TINYDRM_ST7586=m
+-CONFIG_TINYDRM_ST7735R=m
++CONFIG_DRM_ST7586=m
++CONFIG_DRM_ST7735R=m
+ # CONFIG_DRM_PL111 is not set
+ # CONFIG_DRM_LIMA is not set
+ # CONFIG_DRM_PANFROST is not set
+@@ -8091,3 +8091,7 @@ CONFIG_ARCH_USE_MEMTEST=y
+ #
+ # end of Rust hacking
+ # end of Kernel hacking
++# iptables legacy is gated by this since 7.x
++CONFIG_NETFILTER_XTABLES_LEGACY=y
++# ebtables legacy is gated by this since 7.x
++CONFIG_BRIDGE_NF_EBTABLES_LEGACY=m
+diff --git a/configs/x86_64-generic-linux.config b/configs/x86_64-generic-linux.config
+index 31aac6d..e8a2837 100644
+--- a/configs/x86_64-generic-linux.config
++++ b/configs/x86_64-generic-linux.config
+@@ -5344,3 +5344,5 @@ CONFIG_ARCH_USE_MEMTEST=y
+ #
+ # end of Rust hacking
+ # end of Kernel hacking
++# iptables legacy is gated by this since 7.x
++CONFIG_NETFILTER_XTABLES_LEGACY=y
+diff --git a/configs/x86_64-linux.config b/configs/x86_64-linux.config
+index 357c756..8bd7717 100644
+--- a/configs/x86_64-linux.config
++++ b/configs/x86_64-linux.config
+@@ -5343,3 +5343,5 @@ CONFIG_ARCH_USE_MEMTEST=y
+ #
+ # end of Rust hacking
+ # end of Kernel hacking
++# iptables legacy is gated by this since 7.x
++CONFIG_NETFILTER_XTABLES_LEGACY=y
+diff --git a/patches/linux-sanders-0001-arm64-dts-qcom-add-moto-g5s-plus.patch b/patches/linux-sanders-0001-arm64-dts-qcom-add-moto-g5s-plus.patch
+index 19d0acc..9e3a08c 100644
+--- a/patches/linux-sanders-0001-arm64-dts-qcom-add-moto-g5s-plus.patch
++++ b/patches/linux-sanders-0001-arm64-dts-qcom-add-moto-g5s-plus.patch
+@@ -20,10 +20,10 @@ index 61f6a49a4..47db5f49a 100644
+  dtb-$(CONFIG_ARCH_QCOM)	+= msm8953-xiaomi-markw.dtb
+ diff --git a/arch/arm64/boot/dts/qcom/msm8953-motorola-sanders.dts b/arch/arm64/boot/dts/qcom/msm8953-motorola-sanders.dts
+ new file mode 100644
+-index 000000000..1f8c7dde0
++index 000000000..5a40c6e2b
+ --- /dev/null
+ +++ b/arch/arm64/boot/dts/qcom/msm8953-motorola-sanders.dts
+-@@ -0,0 +1,650 @@
++@@ -0,0 +1,661 @@
+ +// SPDX-License-Identifier: BSD-3-Clause
+ +/*
+ + * Copyright (c) 2026, Brian Mayer &lt;bleemayer@gmail.com&gt;
+@@ -538,6 +538,17 @@ index 000000000..1f8c7dde0
+ +
+ +};
+ +
+++/* The modem also asks memshare for client 1 at boot. Downstream
+++ * msm8953 defines it with size 0 (allocated on request).
+++ */
+++&amp;memshare {
+++	mpss@0 {
+++		client@1 {
+++			reg = &lt;1&gt;;
+++		};
+++	};
+++};
+++
+ +/* IPA v2.6L: the ipa@7900000 node in msm8953.dtsi (ipa2-lite) is used
+ + * as is; it follows &amp;mpss. */
+ +
+diff --git a/pkg/sanders/panel-status b/pkg/sanders/panel-status
+index 3f2cd99..9293b8d 100755
+--- a/pkg/sanders/panel-status
++++ b/pkg/sanders/panel-status
+@@ -56,8 +56,20 @@ draw() {
+ 	MEMTOTAL=$2
+ 	ROOT=$(df -k / | awk 'NR==2 { printf "%d", $4/1024 }')
+ 
+-	BAT=$(cat /sys/class/power_supply/battery/capacity 2&gt;/dev/null)
+-	CHG=$(cat /sys/class/power_supply/qcom-smbchg/status 2&gt;/dev/null)
++	# Supply names differ by kernel (7.2: battery/qcom-smbchg,
++	# 7.3: qcom-battery/qcom-smbchg-usb); pick them by type.
++	BAT= CHG=
++	for ps in /sys/class/power_supply/*; do
++		case $(cat "$ps/type" 2&gt;/dev/null) in
++		Battery)
++			[ -n "$BAT" ] || BAT=$(cat "$ps/capacity" 2&gt;/dev/null)
++			[ -n "$CHG" ] || CHG=$(cat "$ps/status" 2&gt;/dev/null)
++			;;
++		USB|Mains)
++			[ -n "$CHG" ] || CHG=$(cat "$ps/status" 2&gt;/dev/null)
++			;;
++		esac
++	done
+ 	[ -n "$BAT" ] || BAT=?
+ 	[ -n "$CHG" ] || CHG=unknown
+ 
+diff --git a/pkg/sanders/poke.c b/pkg/sanders/poke.c
+new file mode 100644
+index 0000000..bd17238
+--- /dev/null
++++ b/pkg/sanders/poke.c
+@@ -0,0 +1,39 @@
++/* Write one 32-bit word through /dev/mem: poke ADDR VALUE. Debug only. */
++#include &lt;fcntl.h&gt;
++#include &lt;stdint.h&gt;
++#include &lt;stdio.h&gt;
++#include &lt;stdlib.h&gt;
++#include &lt;sys/mman.h&gt;
++#include &lt;unistd.h&gt;
++
++int main(int argc, char **argv)
++{
++	unsigned long addr, base, off;
++	volatile uint32_t *p;
++	uint32_t val;
++	void *map;
++	int fd;
++
++	if (argc != 3) {
++		fprintf(stderr, "usage: poke ADDR VALUE\n");
++		return 1;
++	}
++	addr = strtoul(argv[1], 0, 0);
++	val = strtoul(argv[2], 0, 0);
++	base = addr &amp; ~0xfffUL;
++	off = addr - base;
++	fd = open("/dev/mem", O_RDWR | O_SYNC);
++	if (fd &lt; 0) {
++		perror("open /dev/mem");
++		return 1;
++	}
++	map = mmap(0, 0x1000, PROT_READ | PROT_WRITE, MAP_SHARED, fd, base);
++	if (map == MAP_FAILED) {
++		perror("mmap");
++		return 1;
++	}
++	p = (volatile uint32_t *)((char *)map + off);
++	*p = val;
++	printf("%08lx: %08x\n", addr, *p);
++	return 0;
++}
+</pre>
