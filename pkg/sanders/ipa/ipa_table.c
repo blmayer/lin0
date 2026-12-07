@@ -817,8 +817,12 @@ int ipa_table_init(struct ipa *ipa)
 	 * it left one position.  (Bit 0 repesents global filtering,
 	 * which is possible but not used.)
 	 */
+	/* Downstream _ipa_init_flt4_v2(): (0xFFFFF << 1) | 1, global plus
+	 * pipes 0..19, which is what fits the 22-word table. Shifting the
+	 * 21-bit soft map gave 0x3fffff.
+	 */
 	if (version <= IPA_VERSION_2_6L)
-		filter_map |= 1;
+		filter_map = (0xFFFFFull << 1) | 1;
 
 	virt = ipa_table_write(version, virt, filter_map);
 

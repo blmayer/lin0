@@ -1,6 +1,6 @@
 /* Send one QMAP (mux 1) frame holding an IPv6/UDP packet on rmnet_ipa0.
  * Test tool for the IPA uplink path; needs no data session.
- * usage: qmap-send [ifname [byte0 [byte1]]]   (QMAP header bytes, hex)
+ * usage: qmap-send [ifname [byte0 [byte1 [src-ipv6]]]]   (QMAP header bytes, hex)
  */
 #include <stdlib.h>
 #include <arpa/inet.h>
@@ -41,6 +41,10 @@ int main(int argc, char **argv)
 	f[46] = 0x00; f[47] = 0x09;	/* dport 9 (discard) */
 	f[48] = plen >> 8; f[49] = plen & 0xff;
 	memcpy(f + 52, "IPATEST!", 8);
+	if (argc > 4 && inet_pton(AF_INET6, argv[4], f + 12) != 1) {
+		fprintf(stderr, "bad source address %s\n", argv[4]);
+		return 1;
+	}
 
 	fd = socket(AF_PACKET, SOCK_DGRAM, htons(ETH_P_MAP));
 	if (fd < 0) {

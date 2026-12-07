@@ -180,6 +180,24 @@ static void ipa_wan_cons_setup(struct ipa *ipa, u32 wan_ep, u32 lan_ep,
 	if (have_lan)
 		ipa_wan_quiet(ipa, lan_ep);
 
+	/* Consumer pipes with no ring on this phone: USB 0, test 1/15,
+	 * DPL 10, decomp 12/14. The modem's route table 3 sends some
+	 * traffic to pipe 0 (tethering). Without head-of-line drop one
+	 * such packet stalls the whole IPA, downlink included. Downstream
+	 * enables HOLB on USB_CONS for the same reason.
+	 */
+	{
+		static const u8 unused_cons[] = { 0, 1, 10, 12, 14, 15 };
+		u32 k;
+
+		for (k = 0; k < ARRAY_SIZE(unused_cons); k++) {
+			u32 n = unused_cons[k];
+
+			iowrite32(0, r + ipa_reg_endp_init_hol_block_timer_n_offset(v, n));
+			iowrite32(1, r + ipa_reg_endp_init_hol_block_en_n_offset(v, n));
+		}
+	}
+
 	if (!caf) {
 		ipa_wan_quiet(ipa, wan_ep);
 	} else {
@@ -378,6 +396,15 @@ static void ipa_flt_apply(struct ipa *ipa)
 			 * holds the modem's uplink rules (ipa_flt_program).
 			 */
 			if (n == 5 && READ_ONCE(ipa_flt_modem_owned))
+				continue;
+			/* Slot n (n >= 1) is pipe n - 1. Pipes 6 and up
+			 * belong to the modem, which writes its own
+			 * (downlink) filters there after it boots. This
+			 * runs after the modem is up, so leave them alone;
+			 * downstream only writes them at init. Clobbering
+			 * pipe 6 sent the downlink back to the modem.
+			 */
+			if (n >= 7)
 				continue;
 
 			memcpy(base + off + 4 + n * 4, &ptr, 4);

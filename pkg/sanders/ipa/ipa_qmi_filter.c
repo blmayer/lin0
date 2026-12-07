@@ -423,9 +423,10 @@ static __maybe_unused u8 *ipa_flt_one(u8 *p, const struct ipa_flt_saved *rule)
 
 	p = ipa_flt_w32(p, 0);
 	p = ipa_flt_eq(p, r, &bits);
+	/* Downstream uses the modem's bitmap as en_rule as is. */
 	if (bits != r->rule_eq_bitmap)
 		ipa_flt_bad++;
-	word = bits;
+	word = r->rule_eq_bitmap;
 	word |= (rule->spec.filter_action & 0x1f) << 16;
 	word |= (rt & 0x1f) << 21;
 	word |= 1u << 26;

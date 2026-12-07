@@ -879,7 +879,66 @@ static int take_ipv6(const uint8_t *buf, int n)
 	return 0;
 }
 
-static void hold_client(int sock)
+#define WDS_PKT_STATS 0x0024
+
+/* Modem-side packet counters for this client's bearer, appended to
+ * /var/log/wds-stats.txt every 5 s. tx is uplink the modem received
+ * from the AP and sent, rx is downlink from the network.
+ */
+static void log_stats(int sock, uint32_t node, uint32_t port, uint16_t txn)
+{
+	static const struct { uint8_t t; const char *name; } f[] = {
+		{ 0x10, "tx_ok" }, { 0x11, "rx_ok" }, { 0x12, "tx_err" },
+		{ 0x13, "rx_err" }, { 0x1d, "tx_drop" }, { 0x1e, "rx_drop" },
+	};
+	uint8_t body[16], reply[512];
+	const uint8_t *p, *end;
+	FILE *out;
+	int n, i;
+
+	n = put_u32(body, 0x01, 0x3ff);
+	set_timeout(sock, 3);
+	n = transact(sock, node, port, txn, WDS_PKT_STATS, body, n,
+		     reply, sizeof(reply));
+	out = fopen("/var/log/wds-stats.txt", "a");
+	if (!out)
+		return;
+	{
+		FILE *u = fopen("/proc/uptime", "r");
+		char up[32] = "?";
+		if (u) {
+			if (fscanf(u, "%31s", up) != 1)
+				up[0] = 0;
+			fclose(u);
+		}
+		fprintf(out, "%s", up);
+	}
+	if (n <= (int)sizeof(struct qmi_hdr)) {
+		fprintf(out, " no-reply\n");
+		fclose(out);
+		return;
+	}
+	p = reply + sizeof(struct qmi_hdr);
+	end = reply + n;
+	while (p + 3 <= end) {
+		uint8_t t = p[0];
+		uint16_t ln = ru16(p + 1);
+		p += 3;
+		if (p + ln > end)
+			break;
+		for (i = 0; i < (int)(sizeof(f) / sizeof(f[0])); i++)
+			if (f[i].t == t && ln >= 4)
+				fprintf(out, " %s %u", f[i].name, ru32(p));
+		if ((t == 0x19 || t == 0x1a) && ln >= 8)
+			fprintf(out, " %s %u", t == 0x19 ? "tx_bytes" : "rx_bytes",
+				ru32(p));
+		p += ln;
+	}
+	fprintf(out, "\n");
+	fclose(out);
+}
+
+static void hold_client(int sock, uint32_t node, uint32_t port, uint16_t txn)
 {
 	pid_t pid = fork();
 	FILE *f;
@@ -906,8 +965,10 @@ static void hold_client(int sock)
 	close(0);
 	close(1);
 	close(2);
-	for (;;)
-		pause();
+	for (;;) {
+		log_stats(sock, node, port, txn++);
+		sleep(5);
+	}
 }
 
 int main(void)
@@ -1056,6 +1117,6 @@ int main(void)
 			take_ipv6(saved, gn);
 		}
 	}
-	hold_client(sock);
+	hold_client(sock, wds_node, wds_port, txn);
 	return 0;
 }
