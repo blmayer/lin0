@@ -1026,7 +1026,15 @@ int main(void)
 		for (c = 0; c < nc && !dpm_ok; c++) {
 			char label[64];
 			iface = candidates[c];
-			n = dpm_open_body(body, iface, rx, tx);
+			/* ModemManager (mm-port-qmi.c dpm_open_port), which
+			 * carries data on msm8953 with ipa2-lite, sends only the
+			 * hardware data port. QMI_DPM_FULL=1 adds the control
+			 * and software data ports stock netmgr sends.
+			 */
+			if (getenv("QMI_DPM_FULL"))
+				n = dpm_open_body(body, iface, rx, tx);
+			else
+				n = dpm_hw_only(body, iface, rx, tx);
 			snprintf(label, sizeof(label),
 				 "dpm-open-port iface %u modem-rx %u modem-tx %u", iface, tx, rx);
 			rc = call(sock, dpm_node, dpm_port, &txn, DPM_OPEN,
@@ -1066,6 +1074,14 @@ int main(void)
 			 */
 			n += put_u32(body + n, 0x12, agg);
 			n += put_u32(body + n, 0x13, agg);
+			if (agg) {
+				/* ModemManager's defaults: downlink aggregation
+				 * max datagrams 32 and max size 32768. Without
+				 * them this modem reports 1 datagram / 63 bytes.
+				 */
+				n += put_u32(body + n, 0x15, 32);
+				n += put_u32(body + n, 0x16, 32768);
+			}
 			n += put_tlv(body + n, 0x17, &ep, sizeof(ep));
 			snprintf(label, sizeof(label),
 				 "set-data-format raw-ip aggregation %u iface %u",

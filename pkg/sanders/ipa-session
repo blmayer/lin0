@@ -1,0 +1,12 @@
+#!/bin/sh
+# Bring up mobile data on sanders (kernel 7.3, ipa2-lite): start the modem,
+# open rmnet_ipa0 once the IPA handshake is done, wait for WDS, put the
+# modem online, then the IPv6 call on rmnet0 (qmi-wds6, QMAP).
+modem-start >/dev/null 2>&1
+for i in $(seq 1 30); do ip link set rmnet_ipa0 up 2>/dev/null && break; sleep 2; done
+for i in $(seq 1 30); do qrtr-lookup | grep -q "Wireless Data Service" && break; sleep 2; done
+echo "0 2147483647" > /proc/sys/net/ipv4/ping_group_range
+rm -f /var/log/wds-stats.txt
+qmi-online >/dev/null 2>&1
+QMI_AGG=5 qmi-wds6 > /var/log/wds6.txt 2>&1
+grep -E "start-network|address:" /var/log/wds6.txt
