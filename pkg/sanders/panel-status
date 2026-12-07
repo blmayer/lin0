@@ -56,8 +56,20 @@ draw() {
 	MEMTOTAL=$2
 	ROOT=$(df -k / | awk 'NR==2 { printf "%d", $4/1024 }')
 
-	BAT=$(cat /sys/class/power_supply/battery/capacity 2>/dev/null)
-	CHG=$(cat /sys/class/power_supply/qcom-smbchg/status 2>/dev/null)
+	# Supply names differ by kernel (7.2: battery/qcom-smbchg,
+	# 7.3: qcom-battery/qcom-smbchg-usb); pick them by type.
+	BAT= CHG=
+	for ps in /sys/class/power_supply/*; do
+		case $(cat "$ps/type" 2>/dev/null) in
+		Battery)
+			[ -n "$BAT" ] || BAT=$(cat "$ps/capacity" 2>/dev/null)
+			[ -n "$CHG" ] || CHG=$(cat "$ps/status" 2>/dev/null)
+			;;
+		USB|Mains)
+			[ -n "$CHG" ] || CHG=$(cat "$ps/status" 2>/dev/null)
+			;;
+		esac
+	done
 	[ -n "$BAT" ] || BAT=?
 	[ -n "$CHG" ] || CHG=unknown
 

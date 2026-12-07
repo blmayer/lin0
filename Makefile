@@ -8,16 +8,16 @@ SHELL := /bin/sh
 .SHELLFLAGS := -ec
 
 MUSLVER    := 1.2.6
-LINUXVER   := 6.13.3
+LINUXVER   := 7.3.8
 MAKEVER    := 4.4.1
 MKSHVER    := R59c
 BEARSSLVER  := 0.6
 LIBTLS_BEARSSL_MAJOR := 33
 
 MUSLURL    := https://musl.libc.org/releases/musl-$(MUSLVER).tar.gz
-LINUXURL   := https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-$(LINUXVER).tar.xz
-# Generic PC/VM kernel tracks current stable (other platforms keep LINUXVER).
-GENERIC_LINUXVER := 7.2.12
+LINUXURL   := https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-$(LINUXVER).tar.xz
+# All kernel.org platforms build the same stable release.
+GENERIC_LINUXVER := $(LINUXVER)
 GENERIC_LINUXURL := https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-$(GENERIC_LINUXVER).tar.xz
 TCCURL     := https://repo.or.cz/tinycc.git
 TOYBOXURL  := https://github.com/landley/toybox.git
@@ -153,12 +153,14 @@ build/linux-$(LINUXVER).tar.xz:
 build/linux-$(LINUXVER)/Makefile: build/linux-$(LINUXVER).tar.xz
 	tar xf $< -C build
 
+ifneq ($(GENERIC_LINUXVER),$(LINUXVER))
 build/linux-$(GENERIC_LINUXVER).tar.xz:
 	mkdir -p build
 	curl -fsSL -o $@ "$(GENERIC_LINUXURL)"
 
 build/linux-$(GENERIC_LINUXVER)/Makefile: build/linux-$(GENERIC_LINUXVER).tar.xz
 	tar xf $< -C build
+endif
 
 define fetch_git
 build/$(1)/.git:
