@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>lin0 056f947</title>
+<meta name="color-scheme" content="light dark">
+<link rel=icon href=data:,>
+<style>pre{width:52ch;margin:2ch auto;white-space:pre-wrap}a{color:#ff00ff}</style>
+<pre>
+<a href=index.html>lin0</a> / <b>commit</b>
+
+<a href=log.html>log</a> | <a href=tree.html>tree</a> | <a href=refs.html>refs</a>
+
+commit 056f947
+parent <a href=commit-bce537f.html>bce537f</a> 
+author Brian Mayer &lt;bleemayer@gmail.com&gt;
+date   2026-12-07T20:55:29-03:00
+
+    sanders: mobile data works (IPv6 over ipa2-lite).
+
+    qmi-wds6 now opens the DPM port the way ModemManager does: only the
+    hardware data port (embedded, iface 1, modem rx 4 / tx 5). The stock
+    netmgr form also declared a control port and a software data port
+    ("rmnet_data0"); with it the modem routed uplink to its LAN consumer and
+    never served it. QMI_DPM_FULL=1 keeps the old form. Data format also
+    sends ModemManager's downlink aggregation limits (32 datagrams, 32 KiB);
+    the modem had defaulted to 1 / 63 bytes.
+    
+    Tested on the phone: IPv6 address, ping 4/4 (32-78 ms), DNS through the
+    carrier resolvers, HTTP 200 from ipv6.google.com over TCP.
+    
+    pkg/sanders/ipa-session runs the whole bring-up (modem-start, rmnet_ipa0,
+    qmi-online, qmi-wds6 with QMAP).
+    
+    Co-Authored-By: Claude Opus 5.5 &lt;noreply@anthropic.com&gt;
+
+<a href=tree-056f947.html>tree</a>
+
+<b>diff</b>
+
+diff --git a/pkg/sanders/ipa-session b/pkg/sanders/ipa-session
+new file mode 100755
+index 0000000..0448824
+--- /dev/null
++++ b/pkg/sanders/ipa-session
+@@ -0,0 +1,12 @@
++#!/bin/sh
++# Bring up mobile data on sanders (kernel 7.3, ipa2-lite): start the modem,
++# open rmnet_ipa0 once the IPA handshake is done, wait for WDS, put the
++# modem online, then the IPv6 call on rmnet0 (qmi-wds6, QMAP).
++modem-start &gt;/dev/null 2&gt;&amp;1
++for i in $(seq 1 30); do ip link set rmnet_ipa0 up 2&gt;/dev/null &amp;&amp; break; sleep 2; done
++for i in $(seq 1 30); do qrtr-lookup | grep -q "Wireless Data Service" &amp;&amp; break; sleep 2; done
++echo "0 2147483647" &gt; /proc/sys/net/ipv4/ping_group_range
++rm -f /var/log/wds-stats.txt
++qmi-online &gt;/dev/null 2&gt;&amp;1
++QMI_AGG=5 qmi-wds6 &gt; /var/log/wds6.txt 2&gt;&amp;1
++grep -E "start-network|address:" /var/log/wds6.txt
+diff --git a/pkg/sanders/qmi-wds6.c b/pkg/sanders/qmi-wds6.c
+index 0194f51..465aeb4 100644
+--- a/pkg/sanders/qmi-wds6.c
++++ b/pkg/sanders/qmi-wds6.c
+@@ -1026,7 +1026,15 @@ int main(void)
+ 		for (c = 0; c &lt; nc &amp;&amp; !dpm_ok; c++) {
+ 			char label[64];
+ 			iface = candidates[c];
+-			n = dpm_open_body(body, iface, rx, tx);
++			/* ModemManager (mm-port-qmi.c dpm_open_port), which
++			 * carries data on msm8953 with ipa2-lite, sends only the
++			 * hardware data port. QMI_DPM_FULL=1 adds the control
++			 * and software data ports stock netmgr sends.
++			 */
++			if (getenv("QMI_DPM_FULL"))
++				n = dpm_open_body(body, iface, rx, tx);
++			else
++				n = dpm_hw_only(body, iface, rx, tx);
+ 			snprintf(label, sizeof(label),
+ 				 "dpm-open-port iface %u modem-rx %u modem-tx %u", iface, tx, rx);
+ 			rc = call(sock, dpm_node, dpm_port, &amp;txn, DPM_OPEN,
+@@ -1066,6 +1074,14 @@ int main(void)
+ 			 */
+ 			n += put_u32(body + n, 0x12, agg);
+ 			n += put_u32(body + n, 0x13, agg);
++			if (agg) {
++				/* ModemManager's defaults: downlink aggregation
++				 * max datagrams 32 and max size 32768. Without
++				 * them this modem reports 1 datagram / 63 bytes.
++				 */
++				n += put_u32(body + n, 0x15, 32);
++				n += put_u32(body + n, 0x16, 32768);
++			}
+ 			n += put_tlv(body + n, 0x17, &amp;ep, sizeof(ep));
+ 			snprintf(label, sizeof(label),
+ 				 "set-data-format raw-ip aggregation %u iface %u",
+</pre>
