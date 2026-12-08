@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>lin0 tree 516e78c</title>
+<title>lin0 tree aaa965d</title>
 <meta name="color-scheme" content="light dark">
 <link rel=icon href=data:,>
 <style>pre{width:52ch;margin:2ch auto;white-space:pre-wrap}a{color:#ff00ff}</style>
@@ -10,8 +10,8 @@
 
 <a href=log.html>log</a> | <a href=tree.html>tree</a> | <a href=refs.html>refs</a>
 
-commit <a href=commit-516e78c.html>516e78c</a>
-sanders: start mobile data at boot and redial when it drops.
+commit <a href=commit-aaa965d.html>aaa965d</a>
+sanders: SMS, clock, CPU scaling, unprivileged web server, SSH keys only.
 
 size    perm    path                                
 ------  ------  ------------------------------------
@@ -66,49 +66,23 @@ size    perm    path
     2K  100644  patches/upstream/0001-arm64-dts-rock
    195  100644  patches/upstream/cover-letter.txt   
      0  100644  pkg/.gitkeep                        
-    3K  100644  pkg/sanders/README.md               
+    5K  100644  pkg/sanders/README.md               
     1K  100644  pkg/sanders/bamread.c               
-   98K  100644  pkg/sanders/caf/ipa_dp.c            
-   36K  100644  pkg/sanders/caf/ipa_flt.c           
-   11K  100644  pkg/sanders/caf/ipa_hw_defs.h       
-   55K  100644  pkg/sanders/caf/ipa_i.h             
-   58K  100644  pkg/sanders/caf/ipa_i2.h            
-   36K  100644  pkg/sanders/caf/ipa_qmi_service.c   
-   56K  100644  pkg/sanders/caf/ipa_qmi_v01.c       
-   17K  100644  pkg/sanders/caf/ipa_ram_mmap.h      
-   37K  100644  pkg/sanders/caf/ipa_rt.c            
-   54K  100644  pkg/sanders/caf/ipa_uapi.h          
-  158K  100644  pkg/sanders/caf/ipa_utils2.c        
-  152K  100644  pkg/sanders/caf/ipa_utils_caf.c     
-  136K  100644  pkg/sanders/caf/ipa_v2.c            
-   83K  100644  pkg/sanders/caf/rmnet_ipa.c         
     1K  100644  pkg/sanders/ifaddr.c                
-    4K  100755  pkg/sanders/init                    
+    5K  100755  pkg/sanders/init                    
     1K  100644  pkg/sanders/ipa-regdump.sh          
     3K  100755  pkg/sanders/ipa-session             
-   47K  100644  pkg/sanders/ipa/bam.c               
-    5K  100644  pkg/sanders/ipa/ipa_cmd.h           
-    7K  100644  pkg/sanders/ipa/ipa_data-v2.c       
-   11K  100644  pkg/sanders/ipa/ipa_data.h          
-   11K  100644  pkg/sanders/ipa/ipa_dma.h           
-   54K  100644  pkg/sanders/ipa/ipa_endpoint.c      
-    3K  100644  pkg/sanders/ipa/ipa_mem.h           
-   38K  100644  pkg/sanders/ipa/ipa_modem.c         
-   25K  100644  pkg/sanders/ipa/ipa_qmi.c           
-    2K  100644  pkg/sanders/ipa/ipa_qmi.h           
-   19K  100644  pkg/sanders/ipa/ipa_qmi_filter.c    
-    2K  100644  pkg/sanders/ipa/ipa_qmi_filter.h    
-    9K  100644  pkg/sanders/ipa/ipa_qmi_msg.h       
-   30K  100644  pkg/sanders/ipa/ipa_table.c         
-    2K  100644  pkg/sanders/ipa/ipa_table.h         
     1K  100644  pkg/sanders/lineage-capture.sh      
     2K  100755  pkg/sanders/modem-start             
-    6K  100755  pkg/sanders/panel-status            
+    7K  100755  pkg/sanders/panel-status            
    946  100644  pkg/sanders/peek.c                  
    844  100644  pkg/sanders/poke.c                  
+    4K  100644  pkg/sanders/portfwd.c               
     1K  100644  pkg/sanders/qmap-send.c             
    16K  100644  pkg/sanders/qmi-online.c            
+   24K  100644  pkg/sanders/qmi-sms.c               
    33K  100644  pkg/sanders/qmi-wds6.c              
+    3K  100644  pkg/sanders/sntp.c                  
    26M  100644  rootfs-radxacm5io.tar.gz            
    521  100755  scripts/after-boot.sh               
     1K  100755  scripts/gen-radxacm5io-linux-config.
@@ -162,6 +136,7 @@ size    perm    path
     1K  100644  www/commit-49c4c9d.html             
    42K  100644  www/commit-4d404e6.html             
     5K  100644  www/commit-515f430.html             
+   22K  100644  www/commit-516e78c.html             
    820  100644  www/commit-51d6f2c.html             
    43K  100644  www/commit-551f170.html             
     1K  100644  www/commit-56e823a.html             
@@ -214,6 +189,7 @@ size    perm    path
     1K  100644  www/commit-bedfb27.html             
     3K  100644  www/commit-c0cd2c3.html             
    816  100644  www/commit-c26fe75.html             
+   48K  100644  www/commit-c3a8a35.html             
     1K  100644  www/commit-c47e7bc.html             
   277K  100644  www/commit-c55e5ce.html             
     3K  100644  www/commit-c5816f3.html             
@@ -250,7 +226,7 @@ size    perm    path
     9K  100644  www/commit-fe76b98.html             
     2K  100644  www/commit-feede66.html             
     5K  100644  www/index.html                      
-   10K  100644  www/log.html                        
+   11K  100644  www/log.html                        
    933  100644  www/refs.html                       
     3M  100644  www/rootfs-arm64.tar.gz             
    14M  100644  www/rootfs-hpelitedesk.tar.gz       
@@ -298,6 +274,7 @@ size    perm    path
     1K  100644  www/tree-49c4c9d.html               
    18K  100644  www/tree-4d404e6.html               
     1K  100644  www/tree-515f430.html               
+   19K  100644  www/tree-516e78c.html               
     1K  100644  www/tree-51d6f2c.html               
    18K  100644  www/tree-551f170.html               
    669  100644  www/tree-56e823a.html               
@@ -350,6 +327,7 @@ size    perm    path
     1K  100644  www/tree-bedfb27.html               
     1K  100644  www/tree-c0cd2c3.html               
     1K  100644  www/tree-c26fe75.html               
+   19K  100644  www/tree-c3a8a35.html               
     1K  100644  www/tree-c47e7bc.html               
     1K  100644  www/tree-c55e5ce.html               
     1K  100644  www/tree-c5816f3.html               
