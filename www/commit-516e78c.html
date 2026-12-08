@@ -1,0 +1,664 @@
+<!DOCTYPE html>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>lin0 516e78c</title>
+<meta name="color-scheme" content="light dark">
+<link rel=icon href=data:,>
+<style>pre{width:52ch;margin:2ch auto;white-space:pre-wrap}a{color:#ff00ff}</style>
+<pre>
+<a href=index.html>lin0</a> / <b>commit</b>
+
+<a href=log.html>log</a> | <a href=tree.html>tree</a> | <a href=refs.html>refs</a>
+
+commit 516e78c
+parent <a href=commit-c3a8a35.html>c3a8a35</a> 
+author Brian Mayer &lt;bleemayer@gmail.com&gt;
+date   2026-12-08T12:10:35-03:00
+
+    sanders: start mobile data at boot and redial when it drops.
+
+    init runs ipa-session 20 s after boot (/etc/no-mobile-data keeps the
+    modem off). ipa-session is now a supervisor: it dials, refreshes
+    /run/modem.status, and dials again with backoff (15 s doubling to
+    5 min) after the call ends.
+    
+    The qmi-wds6 holder polls Packet Service Status every 5 s and exits when
+    the network drops the call or the modem stops answering, deleting
+    rmnet0. Every 60 s, or on a reconfiguration flag, it re-reads the
+    settings and swaps the rmnet0 address only if the prefix changed: the
+    modem makes up a new interface ID on every query. rmnet0 also follows
+    router advertisements. Events go to /var/log/wds6-events.txt.
+    
+    The kernel config merge now writes to the kernel tree (merge_config.sh
+    -O) and checks the options sanders needs; before, the fresh build used
+    plain defconfig and failed at modpost. make sanders also produces
+    rootfs-sanders.tar.gz.
+    
+    Tested on the phone: data comes up 35 s after boot, and after killing
+    the holder the call is back within seconds.
+    
+    Co-Authored-By: Claude Opus 5.5 &lt;noreply@anthropic.com&gt;
+
+<a href=tree-516e78c.html>tree</a>
+
+<b>diff</b>
+
+diff --git a/Makefile b/Makefile
+index ed17aec..77257f3 100644
+--- a/Makefile
++++ b/Makefile
+@@ -789,9 +789,15 @@ build/sanders/.patched: $(SANDERS_PATCHES)
+ build/sanders/.kernel: configs/sanders-linux.config build/sanders/.patched
+ 	@echo "==&gt; linux (sanders) $(SANDERS_LINUX_SRC)"
+ 	$(MAKE) -C "$(SANDERS_LINUX_SRC)" ARCH=arm64 CROSS_COMPILE="$(SANDERS_CROSS)" defconfig
+-	"$(SANDERS_LINUX_SRC)/scripts/kconfig/merge_config.sh" -m \
++	# -O: merge_config.sh writes to the current directory otherwise.
++	"$(SANDERS_LINUX_SRC)/scripts/kconfig/merge_config.sh" -m -O "$(SANDERS_LINUX_SRC)" \
+ 		"$(SANDERS_LINUX_SRC)/.config" $(CURDIR)/configs/sanders-linux.config
+ 	$(MAKE) -C "$(SANDERS_LINUX_SRC)" ARCH=arm64 CROSS_COMPILE="$(SANDERS_CROSS)" olddefconfig
++	@for c in CONFIG_QRTR=y CONFIG_QCOM_SYSMON=y CONFIG_QCOM_MDT_LOADER=y \
++		CONFIG_QCOM_IPA2_LITE=m CONFIG_RMNET=m; do \
++		grep -qx "$$c" "$(SANDERS_LINUX_SRC)/.config" || { \
++			echo "error: $$c not in the merged kernel config" &gt;&amp;2; exit 1; }; \
++	done
+ 	$(MAKE) -C "$(SANDERS_LINUX_SRC)" ARCH=arm64 CROSS_COMPILE="$(SANDERS_CROSS)" \
+ 		-j$$(nproc 2&gt;/dev/null || echo 4) \
+ 		Image.gz qcom/$(SANDERS_DTB_NAME) $(SANDERS_KOS)
+@@ -898,9 +904,25 @@ lin0-sanders-root.img: $(SANDERS_ROOT_TAR) pkg/sanders/init \
+ 	ls -lh $@; \
+ 	echo "root label lin0root, 256 MiB, from $(SANDERS_ROOT_TAR)"
+ 
++# Same shape as the other platforms' tarballs: the root image's tree,
++# with the kernel, dtb and extlinux in /boot and the modules in
++# /lib/modules (init copies them from the cache partition at boot).
++rootfs-sanders.tar.gz: lin0-sanders-cache.img lin0-sanders-root.img
++	@set -e; \
++	t=build/sanders/tar; \
++	rm -rf $$t; \
++	mkdir -p $$t/boot $$t/lib/modules; \
++	cp -a build/sanders/root/. $$t/; \
++	rm -rf $$t/lost+found; \
++	cp -a build/sanders/cache/Image.gz build/sanders/cache/$(SANDERS_DTB_NAME) \
++		build/sanders/cache/extlinux $$t/boot/; \
++	cp -a build/sanders/cache/modules/. $$t/lib/modules/; \
++	tar czf $@ --owner=0 --group=0 --numeric-owner -C $$t .; \
++	ls -lh $@
++
+ sanders-cache: lin0-sanders-cache.img
+ sanders-root: lin0-sanders-root.img
+-sanders: lin0-sanders-cache.img lin0-sanders-root.img
++sanders: lin0-sanders-cache.img lin0-sanders-root.img rootfs-sanders.tar.gz
+ 
+ # --- meta -------------------------------------------------------------------
+ 
+diff --git a/README.md b/README.md
+index 5b3b011..f54a144 100644
+--- a/README.md
++++ b/README.md
+@@ -247,9 +247,10 @@ the Tianma and BOE panel drivers, DSI PHY, touchscreen and Wi-Fi fixes.
+ Wi-Fi (`qcom_wcnss_pil`, `wcn36xx`), the modem (`qcom_q6v5_mss`,
+ `rmtfs_mem`) and mobile data (`ipa2-lite`, `rmnet`) are modules. Init
+ copies them off the cache partition after the root disk is mounted.
+-The modem is not started from init. `ipa-session` starts it and brings
+-up IPv6 mobile data on `rmnet0`; the status screen shows carrier,
+-signal and address. See `pkg/sanders/README.md`.
++Init runs `ipa-session` 20 s after boot: it starts the modem, brings
++up IPv6 mobile data on `rmnet0` and dials again when the call drops
++(`/etc/no-mobile-data` keeps the modem off). The status screen shows
++carrier, signal and address. See `pkg/sanders/README.md`.
+ 
+ Boot is lk2nd, already installed in the `boot` and `recovery` partitions.
+ Those two partitions stay as they are.
+diff --git a/pkg/sanders/README.md b/pkg/sanders/README.md
+index b6710b1..1b96433 100644
+--- a/pkg/sanders/README.md
++++ b/pkg/sanders/README.md
+@@ -34,8 +34,9 @@ battery (`/sys/class/power_supply/qcom-battery`) and charger
+ `make sanders-root` installs these onto the root image:
+ 
+ - `init` is PID 1. It brings up the USB gadget (ECM before ACM, usb0
+-  `10.42.0.2/24`), Dropbear, and the Wi-Fi modules. It does not start
+-  the modem. The foreground process is `panel-status`. Do not kill it.
++  `10.42.0.2/24`), Dropbear, and the Wi-Fi modules, and starts
++  `ipa-session` 20 s after boot (touch `/etc/no-mobile-data` to keep the
++  modem off). The foreground process is `panel-status`. Do not kill it.
+ - `panel-status` redraws `/dev/tty0` every 5 seconds: kernel, battery,
+   temperatures, Wi-Fi, modem, network, APN, signal, IPv6, rate, USB.
+   The network lines come from `/run/modem.status`.
+@@ -44,13 +45,28 @@ battery (`/sys/class/power_supply/qcom-battery`) and charger
+   starts remoteproc `4080000`.
+ - `ipa-session` brings mobile data up: `modem-start`, `rmnet_ipa0` up,
+   `qmi-online`, then `qmi-wds6` (QMAP) for the IPv6 call on `rmnet0`.
+-  It refreshes `/run/modem.status` every 15 s while `rmnet0` exists.
++  It then stays in the background: it refreshes `/run/modem.status`
++  every 15 s and dials again (15 s backoff, doubling to 5 min) when the
++  call ends; if the modem crashed and did not recover it starts it.
++  `ipa-session stop` ends it and the call. Log:
++  `/var/log/ipa-session.log`.
+ - `/src/qmi-online.c`, `/src/qmi-wds6.c` and `/src/ifaddr.c` are built
+   with `tcc` by `ipa-session` the first time.
+ 
+ `qmi-online` opens the USIM and puts the modem online. `qmi-online panel`
+ only reads: carrier, radio, registration and LTE signal.
+-`qmi-wds6` is the IPv6-only WDS client for APN `zap.vivo.com.br`. Its DPM
++`qmi-wds6` is the IPv6-only WDS client for APN `zap.vivo.com.br`. A
++forked holder keeps the call (`/run/qmi-wds6.pid`). Every 5 s it asks
++the modem for the call state and ends when the network has dropped the
++call or the modem stops answering; it then deletes `rmnet0` so nothing
++looks connected. Every 60 s, or when the modem flags reconfiguration,
++it re-reads the address and swaps it on `rmnet0` if the prefix changed
++(the modem makes up a new interface ID on every query, so that part is
++ignored). The
++kernel also follows router advertisements on `rmnet0` (`accept_ra=2`),
++so a prefix change inside a call gets a new SLAAC address. Events go to
++`/var/log/wds6-events.txt`, counters to `/var/log/wds-stats.txt`
++(one line, rewritten). Its DPM
+ Open Port sends only the hardware data port, as ModemManager does; the
+ stock netmgr form (`QMI_DPM_FULL=1`) makes the modem drop uplink.
+ `ifaddr IFACE 4|6` prints an address: toybox `ip` fails with "Invalid
+diff --git a/pkg/sanders/init b/pkg/sanders/init
+index 59af529..6c0bea8 100755
+--- a/pkg/sanders/init
++++ b/pkg/sanders/init
+@@ -128,8 +128,13 @@ dmesg -n 1
+ 	done
+ ) &amp;
+ 
+-# The modem is started from the shell, not here. Loading IPA during
+-# boot has wedged the machine.
++# Mobile data: modem, IPv6 call on rmnet0, redial when it drops
++# (pkg/sanders/README.md). Started a little after boot: loading the old
++# IPA driver during early boot wedged the machine. Touch
++# /etc/no-mobile-data to keep the modem off.
++if [ -x /bin/ipa-session ] &amp;&amp; [ ! -e /etc/no-mobile-data ]; then
++	(sleep 20; exec /bin/ipa-session) &lt;/dev/null &gt;/var/log/ipa-session.log 2&gt;&amp;1 &amp;
++fi
+ 
+ # Serve the restored home. Plain on 2000, TLS on 443.
+ if [ -x /home/lebenswelt/.local/bin/servrian ]; then
+diff --git a/pkg/sanders/ipa-session b/pkg/sanders/ipa-session
+index 866af2b..e30b530 100755
+--- a/pkg/sanders/ipa-session
++++ b/pkg/sanders/ipa-session
+@@ -1,34 +1,122 @@
+ #!/bin/sh
+-# Bring up mobile data on sanders (kernel 7.3, ipa2-lite): start the modem,
+-# open rmnet_ipa0 once the IPA handshake is done, wait for WDS, put the
+-# modem online, then the IPv6 call on rmnet0 (qmi-wds6, QMAP).
++# Mobile data on sanders (kernel 7.3, ipa2-lite).
++#
++#   ipa-session        start the modem, dial, then stay in the background
++#                      and redial whenever the call drops
++#   ipa-session stop   end the supervisor and the call
++#
++# The call is held by the qmi-wds6 holder (/run/qmi-wds6.pid). The
++# holder exits when the network drops the call or the modem stops
++# answering, and swaps the rmnet0 address itself when the network hands
++# out a new prefix inside the call. This script dials again after the
++# holder exits, restarts the modem if it crashed and did not recover,
++# and refreshes /run/modem.status (read by panel-status) every 15 s.
++# Log: /var/log/ipa-session.log; call events: /var/log/wds6-events.txt.
++
++PIDFILE=/run/ipa-session.pid
++HOLDER=/run/qmi-wds6.pid
++
++log() {
++	echo "$*"
++	echo "ipa-session: $*" &gt;/dev/kmsg 2&gt;/dev/null
++}
++
++alive() {
++	[ -r "$1" ] &amp;&amp; kill -0 "$(cat "$1")" 2&gt;/dev/null
++}
++
++if [ "$1" = stop ]; then
++	alive $PIDFILE &amp;&amp; kill "$(cat $PIDFILE)"
++	alive $HOLDER &amp;&amp; kill "$(cat $HOLDER)"
++	rm -f $PIDFILE $HOLDER /run/modem.status
++	exit 0
++fi
++if alive $PIDFILE; then
++	echo "already running (pid $(cat $PIDFILE))"
++	exit 0
++fi
++
+ # A fresh root image ships the C tools as sources in /src.
+ for t in qmi-online qmi-wds6 ifaddr; do
+ 	[ -x /bin/$t ] || [ ! -r /src/$t.c ] ||
+ 		tcc -B/lib/tcc -I/include -O2 -o /bin/$t /src/$t.c
+ done
+-modem-start &gt;/dev/null 2&gt;&amp;1
+-for i in $(seq 1 30); do ip link set rmnet_ipa0 up 2&gt;/dev/null &amp;&amp; break; sleep 2; done
+-for i in $(seq 1 30); do qrtr-lookup | grep -q "Wireless Data Service" &amp;&amp; break; sleep 2; done
+-echo "0 2147483647" &gt; /proc/sys/net/ipv4/ping_group_range
+-rm -f /var/log/wds-stats.txt
+-qmi-online &gt;/dev/null 2&gt;&amp;1
+-QMI_AGG=5 qmi-wds6 &gt; /var/log/wds6.txt 2&gt;&amp;1
++
++modem_rproc() {
++	for d in /sys/class/remoteproc/remoteproc*; do
++		[ "$(cat $d/name 2&gt;/dev/null)" = 4080000.remoteproc ] &amp;&amp; {
++			echo $d
++			return
++		}
++	done
++}
++
++# Start the modem once per boot; after that only restart it if it is
++# down (recovery normally restarts it by itself after a crash).
++modem_up() {
++	rp=$(modem_rproc)
++	if [ -z "$rp" ] || ! [ -d /sys/class/net/rmnet_ipa0 ]; then
++		modem-start &gt;/dev/null 2&gt;&amp;1
++		rp=$(modem_rproc)
++	fi
++	case $(cat $rp/state 2&gt;/dev/null) in
++	running) ;;
++	*)
++		log "modem $(cat $rp/state 2&gt;/dev/null), starting it"
++		echo start &gt; $rp/state 2&gt;/dev/null
++		;;
++	esac
++	for i in $(seq 1 30); do
++		ip link set rmnet_ipa0 up 2&gt;/dev/null &amp;&amp; break
++		sleep 2
++	done
++	for i in $(seq 1 30); do
++		qrtr-lookup | grep -q "Wireless Data Service" &amp;&amp; return 0
++		sleep 2
++	done
++	return 1
++}
++
++dial() {
++	modem_up || { log "no WDS service"; return 1; }
++	echo "0 2147483647" &gt; /proc/sys/net/ipv4/ping_group_range
++	qmi-online &gt;/dev/null 2&gt;&amp;1
++	QMI_AGG=5 qmi-wds6 &gt; /var/log/wds6.txt 2&gt;&amp;1
++	alive $HOLDER || { log "call failed: $(grep start-network /var/log/wds6.txt | tail -1)"; return 1; }
++	log "call up: $(sed -n 's/^addr //p' /var/log/wds6.txt | tail -1)"
++	return 0
++}
++
++status() {
++	apn=$(sed -n 's/^ipv6-only apn \([^ ]*\).*/\1/p' /var/log/wds6.txt)
++	{ echo "apn=${apn:--}"; qmi-online panel | grep =; } \
++		&gt; /run/modem.status.new 2&gt;/dev/null &amp;&amp;
++		mv /run/modem.status.new /run/modem.status
++}
++
++dial
+ grep -E "start-network|address:" /var/log/wds6.txt
+ 
+-# Keep /run/modem.status (read by panel-status) current while the call is up.
+-apn=$(sed -n 's/^ipv6-only apn \([^ ]*\).*/\1/p' /var/log/wds6.txt)
+-if ! { [ -r /run/modem-status.pid ] &amp;&amp; kill -0 "$(cat /run/modem-status.pid)" 2&gt;/dev/null; }; then
+-	(
+-		while :; do
+-			if [ -d /sys/class/net/rmnet0 ]; then
+-				{ echo "apn=${apn:--}"; qmi-online panel | grep =; } &gt; /run/modem.status.new 2&gt;/dev/null &amp;&amp;
+-					mv /run/modem.status.new /run/modem.status
+-			else
+-				rm -f /run/modem.status
+-			fi
++(
++	trap 'exit 0' TERM
++	wait=15
++	while :; do
++		if alive $HOLDER; then
++			status
++			wait=15
+ 			sleep 15
+-		done
+-	) &lt;/dev/null &gt;/dev/null 2&gt;&amp;1 &amp;
+-	echo $! &gt; /run/modem-status.pid
+-fi
++			continue
++		fi
++		rm -f /run/modem.status
++		log "call down, dialing again"
++		if dial; then
++			wait=15
++		else
++			log "retry in ${wait}s"
++			sleep $wait
++			wait=$((wait * 2))
++			[ $wait -gt 300 ] &amp;&amp; wait=300
++		fi
++	done
++) &lt;/dev/null &gt;&gt;/var/log/ipa-session.log 2&gt;&amp;1 &amp;
++echo $! &gt; $PIDFILE
+diff --git a/pkg/sanders/qmi-wds6.c b/pkg/sanders/qmi-wds6.c
+index 465aeb4..e943346 100644
+--- a/pkg/sanders/qmi-wds6.c
++++ b/pkg/sanders/qmi-wds6.c
+@@ -21,6 +21,7 @@
+ #define WDS_LIST     0x002a
+ #define WDS_SETTINGS 0x002b
+ #define WDS_GET      0x002d
++#define WDS_PKT_STATUS 0x0022
+ #define WDS_FAMILY   0x004d
+ #define WDS_BIND_MUX 0x00a2
+ #define WDS_BIND_SUB 0x00af
+@@ -36,6 +37,12 @@
+ static const char apn[] = "zap.vivo.com.br";
+ static const char rmnet_name[] = "rmnet0";
+ 
++/* Address this run put on rmnet0, so the holder can swap it when the
++ * network hands out a new one.
++ */
++static uint8_t cur_addr[16];
++static int cur_prefix;
++
+ struct qmi_hdr {
+ 	uint8_t type;
+ 	uint16_t txn;
+@@ -556,6 +563,36 @@ static int dpm_open_body(uint8_t *body, uint32_t iface, uint32_t rx, uint32_t tx
+ 	return n;
+ }
+ 
++static int link_del(const char *name)
++{
++	char buf[128];
++	struct nlmsghdr *nh;
++	struct ifinfomsg *ifi;
++	unsigned idx = if_nametoindex(name);
++	int fd, rc;
++
++	if (!idx)
++		return 0;
++	fd = nl_open();
++	if (fd &lt; 0)
++		return -1;
++	memset(buf, 0, sizeof(buf));
++	nh = (struct nlmsghdr *)buf;
++	nh-&gt;nlmsg_type = RTM_DELLINK;
++	nh-&gt;nlmsg_flags = NLM_F_REQUEST | NLM_F_ACK;
++	ifi = NLMSG_DATA(nh);
++	ifi-&gt;ifi_family = AF_UNSPEC;
++	ifi-&gt;ifi_index = (int)idx;
++	nh-&gt;nlmsg_len = NLMSG_LENGTH(sizeof(*ifi));
++	rc = send(fd, buf, nh-&gt;nlmsg_len, 0);
++	if (rc &lt; 0 || nl_ack(fd)) {
++		close(fd);
++		return -1;
++	}
++	close(fd);
++	return 0;
++}
++
+ static int rmnet_add(void)
+ {
+ 	char buf[512];
+@@ -574,8 +611,13 @@ static int rmnet_add(void)
+ 		return -1;
+ 	}
+ 	if (if_nametoindex(rmnet_name)) {
+-		printf("%s already exists\n", rmnet_name);
+-		return 0;
++		/* Left over from an earlier call: drop it with its
++		 * addresses and routes, which belong to that call.
++		 */
++		if (link_del(rmnet_name))
++			printf("del %s: %s\n", rmnet_name, strerror(errno));
++		else
++			printf("deleted old %s\n", rmnet_name);
+ 	}
+ 	fd = nl_open();
+ 	if (fd &lt; 0) {
+@@ -709,6 +751,33 @@ static int addr_add(unsigned ifindex, const uint8_t addr[16], int prefix)
+ 	return 0;
+ }
+ 
++static int addr_del(unsigned ifindex, const uint8_t addr[16], int prefix)
++{
++	char buf[256];
++	struct nlmsghdr *nh;
++	struct ifaddrmsg *ifa;
++	int fd, off, rc;
++
++	fd = nl_open();
++	if (fd &lt; 0)
++		return -1;
++	memset(buf, 0, sizeof(buf));
++	nh = (struct nlmsghdr *)buf;
++	nh-&gt;nlmsg_type = RTM_DELADDR;
++	nh-&gt;nlmsg_flags = NLM_F_REQUEST | NLM_F_ACK;
++	ifa = NLMSG_DATA(nh);
++	ifa-&gt;ifa_family = AF_INET6;
++	ifa-&gt;ifa_prefixlen = (uint8_t)prefix;
++	ifa-&gt;ifa_index = ifindex;
++	off = NLMSG_LENGTH(sizeof(*ifa));
++	off = nl_put(buf, off, sizeof(buf), IFA_LOCAL, addr, 16);
++	nh-&gt;nlmsg_len = (unsigned)off;
++	rc = send(fd, buf, off, 0);
++	rc = (rc &lt; 0 || nl_ack(fd)) ? -1 : 0;
++	close(fd);
++	return rc;
++}
++
+ static int route_add(unsigned ifindex, const uint8_t gw[16])
+ {
+ 	char buf[256];
+@@ -810,7 +879,19 @@ static void write_resolv(const uint8_t dns[][16], int n)
+ 	close(fd);
+ }
+ 
+-static int take_ipv6(const uint8_t *buf, int n)
++static int same_prefix(const uint8_t *a, const uint8_t *b, int bits)
++{
++	int i;
++
++	for (i = 0; bits &gt; 0; i++, bits -= 8) {
++		uint8_t m = bits &gt;= 8 ? 0xff : (uint8_t)(0xff &lt;&lt; (8 - bits));
++		if ((a[i] ^ b[i]) &amp; m)
++			return 0;
++	}
++	return 1;
++}
++
++static int take_ipv6(const uint8_t *buf, int n, int fresh)
+ {
+ 	const uint8_t *p, *end;
+ 	uint8_t addr[16], gw[16], dns[2][16];
+@@ -843,6 +924,25 @@ static int take_ipv6(const uint8_t *buf, int n)
+ 			memcpy(dns[ndns++], p, 16);
+ 		p += ln;
+ 	}
++	if (!fresh) {
++		/* Holder re-check: only act when the prefix moved. */
++		ifindex = if_nametoindex(rmnet_name);
++		if (!have_addr || !ifindex)
++			return 0;
++		/* The modem makes up a new interface ID on every query; the
++		 * network routes the whole prefix, so only that counts. */
++		if (prefix == cur_prefix &amp;&amp; same_prefix(addr, cur_addr, prefix))
++			return 0;
++		if (!addr_any(cur_addr))
++			addr_del(ifindex, cur_addr, cur_prefix);
++		addr_add(ifindex, addr, prefix);
++		memcpy(cur_addr, addr, 16);
++		cur_prefix = prefix;
++		if (have_gw)
++			route_add(ifindex, gw);
++		write_resolv(dns, ndns);
++		return 1;
++	}
+ 	write_resolv(dns, ndns);
+ 	if (have_addr) {
+ 		char ip[64];
+@@ -877,6 +977,8 @@ static int take_ipv6(const uint8_t *buf, int n)
+ 	ifindex = if_nametoindex(rmnet_name);
+ 	if (have_addr) {
+ 		addr_add(ifindex, addr, prefix);
++		memcpy(cur_addr, addr, 16);
++		cur_prefix = prefix;
+ 		printf("  prefix %d\n", prefix);
+ 	}
+ 	if (have_gw)
+@@ -887,8 +989,8 @@ static int take_ipv6(const uint8_t *buf, int n)
+ 
+ #define WDS_PKT_STATS 0x0024
+ 
+-/* Modem-side packet counters for this client's bearer, appended to
+- * /var/log/wds-stats.txt every 5 s. tx is uplink the modem received
++/* Modem-side packet counters for this client's bearer, rewritten in
++ * /var/log/wds-stats.txt every 5 s (one line, so it never grows). tx is uplink the modem received
+  * from the AP and sent, rx is downlink from the network.
+  */
+ static void log_stats(int sock, uint32_t node, uint32_t port, uint16_t txn)
+@@ -906,7 +1008,7 @@ static void log_stats(int sock, uint32_t node, uint32_t port, uint16_t txn)
+ 	set_timeout(sock, 3);
+ 	n = transact(sock, node, port, txn, WDS_PKT_STATS, body, n,
+ 		     reply, sizeof(reply));
+-	out = fopen("/var/log/wds-stats.txt", "a");
++	out = fopen("/var/log/wds-stats.txt", "w");
+ 	if (!out)
+ 		return;
+ 	{
+@@ -944,10 +1046,70 @@ static void log_stats(int sock, uint32_t node, uint32_t port, uint16_t txn)
+ 	fclose(out);
+ }
+ 
++static void event(const char *msg)
++{
++	FILE *f = fopen("/var/log/wds6-events.txt", "a");
++	FILE *u;
++	char up[32] = "?";
++
++	if (!f)
++		return;
++	u = fopen("/proc/uptime", "r");
++	if (u) {
++		if (fscanf(u, "%31s", up) != 1)
++			up[0] = 0;
++		fclose(u);
++	}
++	fprintf(f, "%s %s\n", up, msg);
++	fclose(f);
++}
++
++/* WDS Get Packet Service Status: TLV 0x01 is the connection status
++ * (1 disconnected, 2 connected, 3 suspended, 4 authenticating) and a
++ * reconfiguration-required flag. Returns the status, or -1 with no
++ * answer.
++ */
++static int pkt_status(int sock, uint32_t node, uint32_t port, uint16_t txn,
++		      int *reconf)
++{
++	uint8_t reply[256];
++	const uint8_t *p, *end;
++	uint16_t err;
++	int n;
++
++	set_timeout(sock, 3);
++	n = transact(sock, node, port, txn, WDS_PKT_STATUS, NULL, 0,
++		     reply, sizeof(reply));
++	if (n &lt;= (int)sizeof(struct qmi_hdr) || result_of(reply, n, &amp;err) != 0)
++		return -1;
++	p = reply + sizeof(struct qmi_hdr);
++	end = reply + n;
++	while (p + 3 &lt;= end) {
++		uint8_t t = p[0];
++		uint16_t ln = ru16(p + 1);
++		p += 3;
++		if (p + ln &gt; end)
++			break;
++		if (t == 0x01 &amp;&amp; ln &gt;= 1) {
++			*reconf = ln &gt;= 2 &amp;&amp; p[1];
++			return p[0];
++		}
++		p += ln;
++	}
++	return -1;
++}
++
++/* The forked holder keeps the WDS client (the call lives as long as
++ * this socket) and watches it: it exits when the network drops the
++ * call or the modem stops answering, so ipa-session can dial again,
++ * and swaps the rmnet0 address when the network hands out a new prefix.
++ */
+ static void hold_client(int sock, uint32_t node, uint32_t port, uint16_t txn)
+ {
+ 	pid_t pid = fork();
+ 	FILE *f;
++	int down = 0, silent = 0, tick = 0;
++
+ 	if (pid &lt; 0) {
+ 		printf("fork: %s\n", strerror(errno));
+ 		printf("session ends when this process exits\n");
+@@ -955,7 +1117,7 @@ static void hold_client(int sock, uint32_t node, uint32_t port, uint16_t txn)
+ 	}
+ 	if (pid &gt; 0) {
+ 		printf("wds client held by pid %d\n", (int)pid);
+-		f = fopen("/tmp/qmi-wds6.pid", "w");
++		f = fopen("/run/qmi-wds6.pid", "w");
+ 		if (f) {
+ 			fprintf(f, "%d\n", (int)pid);
+ 			fclose(f);
+@@ -967,14 +1129,53 @@ static void hold_client(int sock, uint32_t node, uint32_t port, uint16_t txn)
+ 	setsid();
+ 	signal(SIGHUP, SIG_IGN);
+ 	signal(SIGINT, SIG_IGN);
+-	signal(SIGTERM, SIG_IGN);
+ 	close(0);
+ 	close(1);
+ 	close(2);
+-	for (;;) {
++	/* stdio on /dev/null: helpers still printf. */
++	if (open("/dev/null", O_RDWR) == 0) {
++		dup2(0, 1);
++		dup2(0, 2);
++	}
++	event("call up");
++	for (;; tick++) {
++		int reconf = 0;
++		int st = pkt_status(sock, node, port, txn++, &amp;reconf);
++
++		if (st &lt; 0) {
++			if (++silent &gt;= 6) {
++				event("modem not answering, ending call");
++				break;
++			}
++		} else {
++			silent = 0;
++		}
++		if (st == 1 || st == 3) {
++			if (++down &gt;= 2) {
++				event(st == 1 ? "network disconnected the call" :
++				      "call suspended, ending it");
++				break;
++			}
++		} else if (st == 2) {
++			down = 0;
++		}
++		if (st == 2 &amp;&amp; (reconf || tick % 12 == 0)) {
++			uint8_t body[16], reply[1024];
++			int n = put_u32(body, 0x10, 0x0000ffff);
++			set_timeout(sock, 5);
++			n = transact(sock, node, port, txn++, WDS_GET, body, n,
++				     reply, sizeof(reply));
++			if (n &gt; (int)sizeof(struct qmi_hdr) &amp;&amp;
++			    take_ipv6(reply, n, 0) == 1)
++				event("new prefix from the network");
++		}
+ 		log_stats(sock, node, port, txn++);
+ 		sleep(5);
+ 	}
++	/* Leave nothing that looks connected. */
++	link_del(rmnet_name);
++	unlink("/run/qmi-wds6.pid");
++	_exit(1);
+ }
+ 
+ int main(void)
+@@ -1149,7 +1350,7 @@ int main(void)
+ 			      reply, sizeof(reply));
+ 		if (say("current-settings", reply, gn) == 0 &amp;&amp; gn &gt; 0) {
+ 			memcpy(saved, reply, (size_t)gn);
+-			take_ipv6(saved, gn);
++			take_ipv6(saved, gn, 1);
+ 		}
+ 	}
+ 	hold_client(sock, wds_node, wds_port, txn);
+</pre>

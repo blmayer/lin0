@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>lin0 tree 5f90acb</title>
+<title>lin0 tree 516e78c</title>
 <meta name="color-scheme" content="light dark">
 <link rel=icon href=data:,>
 <style>pre{width:52ch;margin:2ch auto;white-space:pre-wrap}a{color:#ff00ff}</style>
@@ -10,15 +10,15 @@
 
 <a href=log.html>log</a> | <a href=tree.html>tree</a> | <a href=refs.html>refs</a>
 
-commit <a href=commit-5f90acb.html>5f90acb</a>
-sanders: build target, status panel network info, memshare.
+commit <a href=commit-516e78c.html>516e78c</a>
+sanders: start mobile data at boot and redial when it drops.
 
 size    perm    path                                
 ------  ------  ------------------------------------
      6  100644  .dockerignore                       
    224  100644  .gitignore                          
    194  100644  Dockerfile                          
-   38K  100644  Makefile                            
+   39K  100644  Makefile                            
    14K  100644  README.md                           
   160K  100644  configs/hpelitedesk-linux.config    
     7K  100644  configs/hpelitedesk-toybox.config   
@@ -66,7 +66,7 @@ size    perm    path
     2K  100644  patches/upstream/0001-arm64-dts-rock
    195  100644  patches/upstream/cover-letter.txt   
      0  100644  pkg/.gitkeep                        
-    2K  100644  pkg/sanders/README.md               
+    3K  100644  pkg/sanders/README.md               
     1K  100644  pkg/sanders/bamread.c               
    98K  100644  pkg/sanders/caf/ipa_dp.c            
    36K  100644  pkg/sanders/caf/ipa_flt.c           
@@ -85,7 +85,7 @@ size    perm    path
     1K  100644  pkg/sanders/ifaddr.c                
     4K  100755  pkg/sanders/init                    
     1K  100644  pkg/sanders/ipa-regdump.sh          
-    1K  100755  pkg/sanders/ipa-session             
+    3K  100755  pkg/sanders/ipa-session             
    47K  100644  pkg/sanders/ipa/bam.c               
     5K  100644  pkg/sanders/ipa/ipa_cmd.h           
     7K  100644  pkg/sanders/ipa/ipa_data-v2.c       
@@ -108,7 +108,7 @@ size    perm    path
    844  100644  pkg/sanders/poke.c                  
     1K  100644  pkg/sanders/qmap-send.c             
    16K  100644  pkg/sanders/qmi-online.c            
-   28K  100644  pkg/sanders/qmi-wds6.c              
+   33K  100644  pkg/sanders/qmi-wds6.c              
    26M  100644  rootfs-radxacm5io.tar.gz            
    521  100755  scripts/after-boot.sh               
     1K  100755  scripts/gen-radxacm5io-linux-config.
@@ -168,6 +168,7 @@ size    perm    path
     1K  100644  www/commit-5816a2d.html             
    90K  100644  www/commit-58d8bd4.html             
     2K  100644  www/commit-5e81d39.html             
+  112K  100644  www/commit-5f90acb.html             
     1K  100644  www/commit-680d55c.html             
     1K  100644  www/commit-689a7d9.html             
     9K  100644  www/commit-69821cb.html             
@@ -242,6 +243,7 @@ size    perm    path
    806  100644  www/commit-ebf55ec.html             
    783  100644  www/commit-f2c5529.html             
    37K  100644  www/commit-f2fded6.html             
+   44K  100644  www/commit-f594f25.html             
     6K  100644  www/commit-f6a1ae9.html             
    15K  100644  www/commit-f84b93a.html             
     1K  100644  www/commit-fb9c98f.html             
@@ -302,6 +304,7 @@ size    perm    path
    13K  100644  www/tree-5816a2d.html               
     1K  100644  www/tree-58d8bd4.html               
     1K  100644  www/tree-5e81d39.html               
+   19K  100644  www/tree-5f90acb.html               
     1K  100644  www/tree-680d55c.html               
    14K  100644  www/tree-689a7d9.html               
     2K  100644  www/tree-69821cb.html               
@@ -376,6 +379,7 @@ size    perm    path
     1K  100644  www/tree-ebf55ec.html               
    862  100644  www/tree-f2c5529.html               
    14K  100644  www/tree-f2fded6.html               
+   19K  100644  www/tree-f594f25.html               
    15K  100644  www/tree-f6a1ae9.html               
     2K  100644  www/tree-f84b93a.html               
    921  100644  www/tree-fb9c98f.html               
