@@ -51,7 +51,7 @@ load() {
 
 load "$base/drivers/soc/qcom/rmtfs_mem.ko" || exit 1
 load "$base/drivers/net/ethernet/qualcomm/rmnet/rmnet.ko" || exit 1
-load "$base/drivers/net/ipa/ipa.ko" || exit 1
+load "$base/drivers/net/ipa2-lite/ipa2-lite.ko" || exit 1
 load "$base/drivers/remoteproc/qcom_q6v5_mss.ko" || exit 1
 
 if ! ps | grep -v grep | grep -q tqftpserv; then
@@ -90,21 +90,24 @@ fi
 # The handshake creates rmnet_ipa0 a couple of seconds after the
 # remoteproc reports running. It stays IFF_DOWN until something
 # opens it, which is what the status screen was showing.
+# The link exists a moment before IPA finishes its handshake with the
+# modem, and IFF_UP is refused until then, so keep trying.
 bring_ipa_up() {
 	i=0
-	while [ "$i" -lt 15 ]; do
-		if [ -d /sys/class/net/rmnet_ipa0 ]; then
-			if ip link set rmnet_ipa0 up; then
-				say "rmnet_ipa0 up"
-			else
-				say "rmnet_ipa0 up failed"
-			fi
+	while [ "$i" -lt 20 ]; do
+		if [ -d /sys/class/net/rmnet_ipa0 ] &&
+			ip link set rmnet_ipa0 up 2>/dev/null; then
+			say "rmnet_ipa0 up after ${i}s"
 			return
 		fi
 		i=$((i + 1))
 		sleep 1
 	done
-	say "rmnet_ipa0 did not appear"
+	if [ -d /sys/class/net/rmnet_ipa0 ]; then
+		say "rmnet_ipa0 up failed"
+	else
+		say "rmnet_ipa0 did not appear"
+	fi
 }
 
 state=$(cat "$modem/state")

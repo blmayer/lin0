@@ -69,8 +69,7 @@ draw() {
 	MEMTOTAL=$2
 	ROOT=$(df -k / | awk 'NR==2 { printf "%d", $4/1024 }')
 
-	# Supply names differ by kernel (7.2: battery/qcom-smbchg,
-	# 7.3: qcom-battery/qcom-smbchg-usb); pick them by type.
+	# Pick the battery and charger by type, not by name.
 	BAT= CHG=
 	for ps in /sys/class/power_supply/*; do
 		case $(cat "$ps/type" 2>/dev/null) in
@@ -157,14 +156,31 @@ draw() {
 	esac
 	[ -n "$OPER" ] && RADIO="$OPER $RADIO"
 	[ -n "$REG" ] && RADIO="$RADIO $REG"
+	# Signal as 0-4 bars and a word. LTE goes by RSRP (what the phone
+	# receives from the cell); 3G/2G only report RSSI.
 	SIG=-
-	if [ -n "$RSRP" ] || [ -n "$RSRQ" ] || [ -n "$RSSI" ]; then
-		SIG=
-		[ -n "$RSRP" ] && SIG="$SIG rsrp $RSRP"
-		[ -n "$RSRQ" ] && SIG="$SIG rsrq $RSRQ"
-		[ -n "$RSSI" ] && SIG="$SIG rssi $RSSI"
-		[ -n "$SNR" ] && SIG="$SIG snr $SNR"
-		SIG=${SIG# }
+	dbm=
+	if [ -n "$RSRP" ]; then
+		dbm=$RSRP
+		set -- -85 -95 -105 -115
+	elif [ -n "$RSSI" ]; then
+		dbm=$RSSI
+		set -- -65 -75 -85 -95
+	fi
+	if [ -n "$dbm" ]; then
+		bars=0
+		for edge in "$@"; do
+			[ "$dbm" -ge "$edge" ] && bars=$((bars + 1))
+		done
+		case $bars in
+		4) word=excellent ;;
+		3) word=good ;;
+		2) word=fair ;;
+		1) word=weak ;;
+		*) word="very weak" ;;
+		esac
+		meter=$(printf '%.*s%.*s' $bars '####' $((4 - bars)) '....')
+		SIG="[$meter] $word  $dbm dBm"
 	fi
 
 	MIF=
@@ -219,6 +235,15 @@ draw() {
 		PREV_IF=
 	fi
 
+	# Messages qmi-sms fetch saved and nobody has moved out of new/.
+	SMS=none
+	set -- /var/spool/sms/new/*
+	if [ -e "$1" ]; then
+		last=$(ls -t /var/spool/sms/new | head -n 1)
+		from=$(sed -n 's/^From: //p' "/var/spool/sms/new/$last")
+		SMS="$# new, last from $from"
+	fi
+
 	if [ -d /sys/class/net/usb0 ]; then
 		uop=$(cat /sys/class/net/usb0/operstate 2>/dev/null)
 		uip=$(if_addr usb0 4)
@@ -264,7 +289,11 @@ LOGO
 		printf '%-8s %s\n' signal "$SIG"
 		printf '%-8s %s\n' ipv6 "$IPV6"
 		printf '%-8s %s\n' rate "$RATE"
+		printf '%-8s %s\n' sms "$SMS"
 		printf '%-8s %s\n' usb "$USB"
+		echo '-------------------------------------------------------------------'
+		# lebenswelt's programs (servrian and friends), first 20.
+		ps -u lebenswelt -o pid,rss,etime,args 2>/dev/null | head -n 21 | cut -c 1-67
 	} > "$out"
 }
 

@@ -11,6 +11,8 @@
 # out a new prefix inside the call. This script dials again after the
 # holder exits, restarts the modem if it crashed and did not recover,
 # and refreshes /run/modem.status (read by panel-status) every 15 s.
+# There is no RTC, so it also sets the clock over NTP once the call is
+# up (until then TLS sees every certificate as expired) and every hour.
 # Log: /var/log/ipa-session.log; call events: /var/log/wds6-events.txt.
 
 PIDFILE=/run/ipa-session.pid
@@ -37,7 +39,7 @@ if alive $PIDFILE; then
 fi
 
 # A fresh root image ships the C tools as sources in /src.
-for t in qmi-online qmi-wds6 ifaddr; do
+for t in qmi-online qmi-wds6 ifaddr sntp qmi-sms; do
 	[ -x /bin/$t ] || [ ! -r /src/$t.c ] ||
 		tcc -B/lib/tcc -I/include -O2 -o /bin/$t /src/$t.c
 done
@@ -87,6 +89,29 @@ dial() {
 	return 0
 }
 
+# Clock: right after a call comes up, then hourly. Log: /var/log/sntp.log.
+clock_tick=0
+clock() {
+	if [ "$(date +%Y)" -lt 2025 ] || [ $clock_tick -ge 240 ]; then
+		sntp >>/var/log/sntp.log 2>&1 && clock_tick=0
+	fi
+	clock_tick=$((clock_tick + 1))
+}
+
+# SMS: incoming messages are stored on the modem (the default route hands
+# them to a listening client and keeps nothing); every minute they are
+# moved to /var/spool/sms/new, one file each. Log: /var/log/sms.log.
+sms_tick=0
+sms() {
+	if [ $sms_tick -eq 0 ]; then
+		qmi-sms store >>/var/log/sms.log 2>&1
+	fi
+	if [ $((sms_tick % 4)) -eq 0 ]; then
+		qmi-sms fetch /var/spool/sms >>/var/log/sms.log 2>&1
+	fi
+	sms_tick=$((sms_tick + 1))
+}
+
 status() {
 	apn=$(sed -n 's/^ipv6-only apn \([^ ]*\).*/\1/p' /var/log/wds6.txt)
 	{ echo "apn=${apn:--}"; qmi-online panel | grep =; } \
@@ -102,6 +127,8 @@ grep -E "start-network|address:" /var/log/wds6.txt
 	wait=15
 	while :; do
 		if alive $HOLDER; then
+			clock
+			sms
 			status
 			wait=15
 			sleep 15

@@ -876,7 +876,8 @@ lin0-sanders-cache.img: $(SANDERS_IMAGE) $(SANDERS_DTB) $(SANDERS_MODULES)/modul
 	echo "cache label boot, 256 MiB, kernel release $$rel"
 endif
 
-SANDERS_SRCS := pkg/sanders/qmi-online.c pkg/sanders/qmi-wds6.c pkg/sanders/ifaddr.c
+SANDERS_SRCS := pkg/sanders/qmi-online.c pkg/sanders/qmi-wds6.c pkg/sanders/ifaddr.c \
+	pkg/sanders/sntp.c pkg/sanders/portfwd.c pkg/sanders/qmi-sms.c
 
 lin0-sanders-root.img: $(SANDERS_ROOT_TAR) pkg/sanders/init \
 		pkg/sanders/panel-status pkg/sanders/modem-start \

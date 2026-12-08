@@ -2,9 +2,9 @@
 
 Moto G5s Plus (XT1802, sanders). The kernel is msm8953-mainline 7.3
 (`barni2000/7.3/develop`) plus `patches/linux-sanders-*.patch`; see the
-top-level Makefile (`make sanders`). `linux/`, `ipa/` and `caf/` here are
-the old 7.2 tree, the old IPA driver and the Qualcomm reference, kept
-for history only.
+top-level Makefile (`make sanders`). The old 7.2 IPA driver and the
+Qualcomm reference it was ported from are in git history (removed after
+commit 516e78c).
 
 Do not fastboot-flash `boot`, `recovery`, or `userdata`. Those first two
 hold lk2nd. Copy `Image.gz`, the DTB, and modules over SSH or serial onto
@@ -25,9 +25,7 @@ hold lk2nd. Copy `Image.gz`, the DTB, and modules over SSH or serial onto
 
 On 7.3 the in-tree `pmi8994_fg` and `qcom-smbchg` drivers report the
 battery (`/sys/class/power_supply/qcom-battery`) and charger
-(`qcom-smbchg-usb`). `panel-status` picks supplies by type. The old
-`qcom-pmi8996-battery.c` is only for the 7.2 tree
-(`patches/sanders-7.2/`).
+(`qcom-smbchg-usb`). `panel-status` picks supplies by type.
 
 ## Userspace
 
@@ -71,6 +69,42 @@ Open Port sends only the hardware data port, as ModemManager does; the
 stock netmgr form (`QMI_DPM_FULL=1`) makes the modem drop uplink.
 `ifaddr IFACE 4|6` prints an address: toybox `ip` fails with "Invalid
 link" on every listing once an rmnet link exists.
+
+## Clock and web server
+
+There is no RTC: the phone boots at 1970, and every TLS certificate
+looks expired until the clock is set. `ipa-session` runs `sntp`
+(`sntp.c`, one SNTP query, IPv6 or IPv4) as soon as the call is up and
+then hourly; log in `/var/log/sntp.log`.
+
+servrian runs as `lebenswelt` with TLS on port 2000. `portfwd`
+(`portfwd.c`) binds 443 as root, drops to `lebenswelt`, and relays each
+connection to `[::1]:2000` (init brings `lo` up for that). The kernel
+has no REDIRECT target and the phone has no nft/iptables, so the relay
+is in userspace; servrian sees clients as `::1`. Init lets the
+`lebenswelt` group read `/etc/letsencrypt/{archive,live}`.
+lebenswelt's crontab restarts servrian if it dies and runs
+`update-dns.sh` every minute (it exits early when the address is
+unchanged).
+
+## SMS
+
+`qmi-sms` (`qmi-sms.c`) talks to the modem's messaging service (WMS):
+
+```sh
+qmi-sms list                  # everything stored on the SIM and the modem
+qmi-sms send +5511... 'text'  # UTF-8; long texts go out in parts
+qmi-sms fetch /var/spool/sms  # save received messages, delete them on the modem
+qmi-sms routes                # where incoming messages go
+```
+
+The modem's default routes handed incoming messages to a listening
+client and stored nothing, so with no client they were lost.
+`ipa-session` runs `qmi-sms store` once (store on the modem, notify) and
+`qmi-sms fetch /var/spool/sms` every minute; each message becomes one
+file in `/var/spool/sms/new` (`From:`, `Date:`, optional `Part:`, then
+the text). The status screen counts the files in `new/`; move them
+elsewhere once read. Log: `/var/log/sms.log`. Calls are not supported.
 
 ## Debugging
 

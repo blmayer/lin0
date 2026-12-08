@@ -28,6 +28,8 @@ mount -t configfs none /sys/kernel/config
 mount -t ext2 -o rw,noatime /dev/mmcblk0p52 /boot || true
 
 [ -s /etc/hostname ] && hostname -F /etc/hostname
+# Loopback: portfwd relays 443 to [::1]:2000.
+ip link set lo up
 
 echo "sanders init: usb gadget" > /dev/kmsg
 
@@ -76,8 +78,11 @@ else
 	echo "sanders init: usb0 did not appear" > /dev/kmsg
 fi
 
+# SSH is reachable from the internet over the mobile IPv6 address:
+# no root logins (-w) and no passwords (-s), keys only. Root is on the
+# serial console (ttyGS0).
 if [ -x /bin/dropbear ]; then
-	dropbear -E -F -R -p 22 >>/var/log/dropbear.log 2>&1 &
+	dropbear -E -F -R -w -s -p 22 >>/var/log/dropbear.log 2>&1 &
 fi
 
 # Wi-Fi and the modem request firmware at probe. As modules, that happens
@@ -136,14 +141,31 @@ if [ -x /bin/ipa-session ] && [ ! -e /etc/no-mobile-data ]; then
 	(sleep 20; exec /bin/ipa-session) </dev/null >/var/log/ipa-session.log 2>&1 &
 fi
 
-# Serve the restored home. Plain on 2000, TLS on 443.
+# Toybox crond ignores lines that start with @, so @reboot never runs.
+# lebenswelt's crontab repeats the Pi command once a minute if it is down.
+crond
+
+# Serve the restored home: servrian runs as lebenswelt with TLS on 2000,
+# and portfwd (root only to bind, then lebenswelt) relays 443 to it.
+# The kernel has no REDIRECT target, so the relay is in userspace.
+# lebenswelt's crontab restarts servrian with the same command if it dies.
+for t in portfwd sntp; do
+	[ -x /bin/$t ] || [ ! -r /src/$t.c ] ||
+		tcc -B/lib/tcc -I/include -O2 -o /bin/$t /src/$t.c
+done
 if [ -x /home/lebenswelt/.local/bin/servrian ]; then
-	PORT=2000 /home/lebenswelt/.local/bin/servrian -r /home/lebenswelt/ \
-		>/var/log/servrian-2000.log 2>&1 &
-	PORT=443 /home/lebenswelt/.local/bin/servrian -r /home/lebenswelt/ \
+	mkdir -p /home/lebenswelt/log
+	chown lebenswelt:lebenswelt /home/lebenswelt/log
+	# The key has to be readable by the unprivileged server.
+	chgrp -R lebenswelt /etc/letsencrypt/archive /etc/letsencrypt/live
+	chmod -R g+rX /etc/letsencrypt/archive /etc/letsencrypt/live
+	su -s /bin/sh -c 'cd /home/lebenswelt && PORT=2000 exec .local/bin/servrian -r ./ \
 		-c /etc/letsencrypt/live/terminal.pink/fullchain.pem \
 		-k /etc/letsencrypt/live/terminal.pink/privkey.pem \
-		>/var/log/servrian-443.log 2>&1 &
+		>>log/servrian.log 2>&1' lebenswelt </dev/null &
+	if [ -x /bin/portfwd ]; then
+		portfwd -u lebenswelt 443:2000 >>/var/log/portfwd.log 2>&1 &
+	fi
 fi
 
 /bin/panel-status

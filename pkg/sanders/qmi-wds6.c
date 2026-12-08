@@ -1034,8 +1034,9 @@ static void log_stats(int sock, uint32_t node, uint32_t port, uint16_t txn)
 		p += 3;
 		if (p + ln > end)
 			break;
+		/* 0xffffffff is the modem's "not counted", not an error count. */
 		for (i = 0; i < (int)(sizeof(f) / sizeof(f[0])); i++)
-			if (f[i].t == t && ln >= 4)
+			if (f[i].t == t && ln >= 4 && ru32(p) != 0xffffffffu)
 				fprintf(out, " %s %u", f[i].name, ru32(p));
 		if ((t == 0x19 || t == 0x1a) && ln >= 8)
 			fprintf(out, " %s %u", t == 0x19 ? "tx_bytes" : "rx_bytes",
