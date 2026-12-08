@@ -1,0 +1,3472 @@
+<!DOCTYPE html>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>lin0 5f90acb</title>
+<meta name="color-scheme" content="light dark">
+<link rel=icon href=data:,>
+<style>pre{width:52ch;margin:2ch auto;white-space:pre-wrap}a{color:#ff00ff}</style>
+<pre>
+<a href=index.html>lin0</a> / <b>commit</b>
+
+<a href=log.html>log</a> | <a href=tree.html>tree</a> | <a href=refs.html>refs</a>
+
+commit 5f90acb
+parent <a href=commit-f594f25.html>f594f25</a> 
+author Brian Mayer &lt;bleemayer@gmail.com&gt;
+date   2026-12-07T21:21:31-03:00
+
+    sanders: build target, status panel network info, memshare.
+
+    - Makefile: `make sanders` builds msm8953-mainline 7.3 (cloned to
+      ../msm8953-linux) with patches/linux-sanders-*.patch and packs
+      lin0-sanders-cache.img and lin0-sanders-root.img. The root image now
+      also carries ipa-session and the qmi-online, qmi-wds6 and ifaddr
+      sources in /src; ipa-session builds them with tcc on first use.
+    - panel-status showed no IPv6, Wi-Fi or USB address once data was up:
+      toybox ip fails ("Invalid link") on every listing when an rmnet link
+      exists. Addresses now come from ifaddr (getifaddrs). The modem line
+      uses rmnet0, which holds the address, instead of rmnet_ipa0. New
+      "network" line: carrier, radio, registration.
+    - qmi-online panel: reads registration, radio, carrier (NAS 0x0024) and
+      LTE rssi/rsrq/rsrp/snr (NAS 0x004f) as key=value. ipa-session writes
+      them plus the APN to /run/modem.status every 15 s while rmnet0 exists.
+    - Memshare client 1 in the dts (already in patch 0001) is now on the
+      phone; the modem no longer logs an unknown memshare client.
+    - READMEs describe the 7.3 setup. The old 7.2 dts patch moves to
+      patches/sanders-7.2/.
+    
+    Tested on the phone after a cold boot: ipa-session, ping 3/3, HTTP 200
+    from ipv6.google.com, panel shows Vivo lte attached, APN, signal, IPv6.
+    
+    Co-Authored-By: Claude Opus 5.5 &lt;noreply@anthropic.com&gt;
+
+<a href=tree-5f90acb.html>tree</a>
+
+<b>diff</b>
+
+diff --git a/Makefile b/Makefile
+index 08eb348..ed17aec 100644
+--- a/Makefile
++++ b/Makefile
+@@ -37,7 +37,7 @@ ROOTFS_TLS_LIBS := $(ROOTFS_LIBBEARSSL) $(ROOTFS_LIBTLS)
+ ROOTFS_TLS_HDRS := rootfs/include/tls.h rootfs/include/bearssl.h
+ 
+ # Platforms that have configs/&lt;name&gt;-{linux,toybox}.config
+-PLATFORMS  := x86_64 x86_64-generic hpelitedesk pinebookpro rpi3bplus rpi-cm5io m1mac rpizero radxacm5io
++PLATFORMS  := x86_64 x86_64-generic hpelitedesk pinebookpro rpi3bplus rpi-cm5io m1mac rpizero radxacm5io sanders
+ AARCH64_PLATS := radxacm5io rpi3bplus pinebookpro rpi-cm5io m1mac
+ 
+ HOST_ARCH := $(shell uname -m)
+@@ -61,6 +61,28 @@ RADXA_ROOT_LABEL := lin0root
+ RADXA_ROOT_UUID  := a1ce5ba1-b0fe-43c3-b85c-eca170319b83
+ RADXA_CMN        := console=tty0 rootwait rw init=/bin/init
+ 
++# Sanders kernel is msm8953-mainline (mainline 7.3 plus msm8953 work,
++# including the ipa2-lite IPA v2.6L driver) plus patches/linux-sanders-*.patch:
++#   git clone --depth 1 -b $(SANDERS_LINUX_BRANCH) $(SANDERS_LINUX_GIT) ../msm8953-linux
++# Set SANDERS_IMAGE/SANDERS_DTB/SANDERS_MODULES to pack images from an
++# already built tree.
++SANDERS_LINUX_GIT    := https://github.com/msm8953-mainline/linux
++SANDERS_LINUX_BRANCH := barni2000/7.3/develop
++SANDERS_LINUX_SRC ?= $(CURDIR)/../msm8953-linux
++SANDERS_CROSS     ?= aarch64-linux-gnu-
++SANDERS_DTB_NAME  := msm8953-motorola-sanders.dtb
++SANDERS_RELEASE   ?= 7.3.0
++# Modules init and modem-start load; everything else is built in.
++SANDERS_KOS := drivers/remoteproc/qcom_wcnss_pil.ko \
++	drivers/remoteproc/qcom_q6v5_mss.ko \
++	drivers/net/wireless/ath/wcn36xx/wcn36xx.ko \
++	drivers/soc/qcom/rmtfs_mem.ko \
++	drivers/net/ethernet/qualcomm/rmnet/rmnet.ko \
++	drivers/net/ipa2-lite/ipa2-lite.ko
++SANDERS_PATCHES   := $(sort $(wildcard patches/linux-sanders-*.patch))
++SANDERS_ROOT_TAR  := $(firstword $(wildcard www/rootfs-arm64.tar.gz) $(wildcard rootfs-arm64.tar.gz))
++SANDERS_CMDLINE   := console=tty0 console=ttyMSM0,115200n8 earlycon ignore_loglevel printk.time=1 printk.devkmsg=on panic=0 msm.modeset=0 clk_ignore_unused fbcon=font:TER16x32 root=/dev/mmcblk0p54 rootwait rw rootfstype=ext4 init=/bin/init
++
+ MUSL_ARCH = $(if $(filter $(PLATFORM),$(AARCH64_PLATS)),aarch64,$(if $(filter rpizero,$(PLATFORM)),arm,$(if $(filter hpelitedesk x86_64-generic,$(PLATFORM)),x86_64,$(PLATFORM))))
+ MUSL_LDSONAME := ld-musl-$(MUSL_ARCH).so.1
+ ROOTFS_MUSL_LD := rootfs/lib/$(MUSL_LDSONAME)
+@@ -495,7 +517,7 @@ post-install-$(1): skeleton-chroot rootfs-home-pkg
+ 	@$(MAKE) rootfs-home-pkg
+ 	$(finish_rootfs)
+ endef
+-$(foreach p,$(filter-out radxacm5io,$(PLATFORMS)),$(eval $(call POST_INSTALL_RULE,$(p))))
++$(foreach p,$(filter-out radxacm5io sanders,$(PLATFORMS)),$(eval $(call POST_INSTALL_RULE,$(p))))
+ 
+ # --- platform tarballs ------------------------------------------------------
+ 
+@@ -526,7 +548,7 @@ force-platform-$(1):
+ 	@$(MAKE) PLATFORM=$(1) post-install-$(1)
+ 	$(if $(filter-out x86_64,$(1)),@$(MAKE) PLATFORM=$(1) rootfs-home-pkg)
+ endef
+-$(foreach p,$(filter-out radxacm5io x86_64-generic,$(PLATFORMS)),$(eval $(call PLAT_RULE,$(p))))
++$(foreach p,$(filter-out radxacm5io x86_64-generic sanders,$(PLATFORMS)),$(eval $(call PLAT_RULE,$(p))))
+ 
+ # --- x86_64-generic (userland + kernel for PCs and VMs) ---------------------
+ #
+@@ -744,6 +766,142 @@ radxacm5io: radxacm5io-img
+ 	@ls -lh lin0-radxacm5io.img rootfs-radxacm5io.tar.gz
+ 	@echo "Flash: rkdeveloptool wl 0 lin0-radxacm5io.img"
+ 
++# --- sanders (Moto G5s Plus): kernel, modules, cache image, root image ------
++# Kernel config is configs/sanders-linux.config. Flash commands are in the README.
++
++.PHONY: sanders sanders-kernel sanders-modules sanders-cache sanders-root
++
++build/sanders/.patched: $(SANDERS_PATCHES)
++	@test -d "$(SANDERS_LINUX_SRC)" || { \
++		echo "error: kernel tree not found: $(SANDERS_LINUX_SRC)" &gt;&amp;2; exit 1; }
++	@if [ ! -f "$(SANDERS_LINUX_SRC)/arch/arm64/boot/dts/qcom/$(SANDERS_DTB_NAME:.dtb=.dts)" ]; then \
++		test -n "$(SANDERS_PATCHES)" || { \
++			echo "error: no patches/linux-sanders-*.patch" &gt;&amp;2; exit 1; }; \
++		for p in $(SANDERS_PATCHES); do \
++			echo "==&gt; patch $$p"; \
++			patch -d "$(SANDERS_LINUX_SRC)" -p1 &lt; "$$p"; \
++		done; \
++	fi
++	@test -f "$(SANDERS_LINUX_SRC)/arch/arm64/boot/dts/qcom/$(SANDERS_DTB_NAME:.dtb=.dts)"
++	mkdir -p $(dir $@)
++	touch $@
++
++build/sanders/.kernel: configs/sanders-linux.config build/sanders/.patched
++	@echo "==&gt; linux (sanders) $(SANDERS_LINUX_SRC)"
++	$(MAKE) -C "$(SANDERS_LINUX_SRC)" ARCH=arm64 CROSS_COMPILE="$(SANDERS_CROSS)" defconfig
++	"$(SANDERS_LINUX_SRC)/scripts/kconfig/merge_config.sh" -m \
++		"$(SANDERS_LINUX_SRC)/.config" $(CURDIR)/configs/sanders-linux.config
++	$(MAKE) -C "$(SANDERS_LINUX_SRC)" ARCH=arm64 CROSS_COMPILE="$(SANDERS_CROSS)" olddefconfig
++	$(MAKE) -C "$(SANDERS_LINUX_SRC)" ARCH=arm64 CROSS_COMPILE="$(SANDERS_CROSS)" \
++		-j$$(nproc 2&gt;/dev/null || echo 4) \
++		Image.gz qcom/$(SANDERS_DTB_NAME) $(SANDERS_KOS)
++	mkdir -p $(dir $@)
++	touch $@
++
++sanders-kernel: build/sanders/.kernel
++
++# Stage $(SANDERS_KOS) and write modules.dep. Release string is the
++# built kernel's, unless SANDERS_IMAGE is set.
++build/sanders/release: build/sanders/.kernel
++	@command -v depmod &gt;/dev/null || { echo "error: need depmod" &gt;&amp;2; exit 1; }
++	@set -e; \
++	rel=$$(cat "$(SANDERS_LINUX_SRC)/include/config/kernel.release"); \
++	src="$(SANDERS_LINUX_SRC)"; \
++	base=build/sanders/depmod/lib/modules/$$rel; \
++	rm -rf build/sanders/depmod build/sanders/modules; \
++	for ko in $(SANDERS_KOS); do \
++		mkdir -p $$base/kernel/$$(dirname $$ko); \
++		cp $$src/$$ko $$base/kernel/$$ko; \
++	done; \
++	cp $$src/modules.order $$src/modules.builtin $$src/modules.builtin.modinfo $$base/ 2&gt;/dev/null || true; \
++	depmod -b build/sanders/depmod $$rel; \
++	mkdir -p build/sanders/modules; \
++	cp -a $$base build/sanders/modules/$$rel; \
++	printf '%s\n' $$rel &gt; $@
++
++sanders-modules: build/sanders/release
++
++ifeq ($(SANDERS_IMAGE),)
++lin0-sanders-cache.img: build/sanders/release
++	@command -v mke2fs &gt;/dev/null || { echo "error: need mke2fs" &gt;&amp;2; exit 1; }
++	@set -e; \
++	rel=$$(cat build/sanders/release); \
++	image="$(SANDERS_LINUX_SRC)/arch/arm64/boot/Image.gz"; \
++	dtb="$(SANDERS_LINUX_SRC)/arch/arm64/boot/dts/qcom/$(SANDERS_DTB_NAME)"; \
++	mods=build/sanders/modules/$$rel; \
++	stage=build/sanders/cache; \
++	rm -rf $$stage; \
++	mkdir -p $$stage/extlinux $$stage/boot/extlinux $$stage/modules; \
++	cp -a $$mods $$stage/modules/$$rel; \
++	cp $$image $$stage/Image.gz; \
++	cp $$image $$stage/boot/Image.gz; \
++	cp $$dtb $$stage/$(SANDERS_DTB_NAME); \
++	cp $$dtb $$stage/boot/$(SANDERS_DTB_NAME); \
++	printf '%s\n' 'timeout 1' 'default lin0' '' 'label lin0' \
++		'    linux /Image.gz' '    fdt /$(SANDERS_DTB_NAME)' \
++		'    append $(SANDERS_CMDLINE)' &gt; $$stage/extlinux/extlinux.conf; \
++	cp $$stage/extlinux/extlinux.conf $$stage/boot/extlinux/extlinux.conf; \
++	rm -f $@; \
++	truncate -s 256M $@; \
++	mke2fs -t ext2 -F -L boot -d $$stage $@ &gt;/dev/null; \
++	ls -lh $@; \
++	echo "cache label boot, 256 MiB, kernel release $$rel"
++else
++lin0-sanders-cache.img: $(SANDERS_IMAGE) $(SANDERS_DTB) $(SANDERS_MODULES)/modules.dep
++	@command -v mke2fs &gt;/dev/null || { echo "error: need mke2fs" &gt;&amp;2; exit 1; }
++	@set -e; \
++	rel="$(SANDERS_RELEASE)"; \
++	stage=build/sanders/cache; \
++	rm -rf $$stage; \
++	mkdir -p $$stage/extlinux $$stage/boot/extlinux $$stage/modules; \
++	cp -a "$(SANDERS_MODULES)" $$stage/modules/$$rel; \
++	cp "$(SANDERS_IMAGE)" $$stage/Image.gz; \
++	cp "$(SANDERS_IMAGE)" $$stage/boot/Image.gz; \
++	cp "$(SANDERS_DTB)" $$stage/$(SANDERS_DTB_NAME); \
++	cp "$(SANDERS_DTB)" $$stage/boot/$(SANDERS_DTB_NAME); \
++	printf '%s\n' 'timeout 1' 'default lin0' '' 'label lin0' \
++		'    linux /Image.gz' '    fdt /$(SANDERS_DTB_NAME)' \
++		'    append $(SANDERS_CMDLINE)' &gt; $$stage/extlinux/extlinux.conf; \
++	cp $$stage/extlinux/extlinux.conf $$stage/boot/extlinux/extlinux.conf; \
++	rm -f $@; \
++	truncate -s 256M $@; \
++	mke2fs -t ext2 -F -L boot -d $$stage $@ &gt;/dev/null; \
++	ls -lh $@; \
++	echo "cache label boot, 256 MiB, kernel release $$rel"
++endif
++
++SANDERS_SRCS := pkg/sanders/qmi-online.c pkg/sanders/qmi-wds6.c pkg/sanders/ifaddr.c
++
++lin0-sanders-root.img: $(SANDERS_ROOT_TAR) pkg/sanders/init \
++		pkg/sanders/panel-status pkg/sanders/modem-start \
++		pkg/sanders/ipa-session $(SANDERS_SRCS)
++	@test -n "$(SANDERS_ROOT_TAR)" || { \
++		echo "error: missing www/rootfs-arm64.tar.gz" &gt;&amp;2; exit 1; }
++	@command -v mke2fs &gt;/dev/null || { echo "error: need mke2fs" &gt;&amp;2; exit 1; }
++	@set -e; \
++	stage=build/sanders/root; \
++	rm -rf $$stage; \
++	mkdir -p $$stage; \
++	tar xzf "$(SANDERS_ROOT_TAR)" -C $$stage --strip-components=1; \
++	install -m 0755 pkg/sanders/init $$stage/bin/init; \
++	install -m 0755 pkg/sanders/panel-status $$stage/bin/panel-status; \
++	install -m 0755 pkg/sanders/modem-start $$stage/bin/modem-start; \
++	install -m 0755 pkg/sanders/ipa-session $$stage/bin/ipa-session; \
++	mkdir -p $$stage/src; \
++	for c in $(SANDERS_SRCS); do install -m 0644 $$c $$stage/src/; done; \
++	rm -rf $$stage/tmp; \
++	mkdir -p $$stage/tmp $$stage/proc $$stage/sys $$stage/dev $$stage/run $$stage/var/log; \
++	chmod 1777 $$stage/tmp; \
++	rm -f $@; \
++	truncate -s 256M $@; \
++	mke2fs -t ext4 -F -L lin0root -d $$stage $@ &gt;/dev/null; \
++	ls -lh $@; \
++	echo "root label lin0root, 256 MiB, from $(SANDERS_ROOT_TAR)"
++
++sanders-cache: lin0-sanders-cache.img
++sanders-root: lin0-sanders-root.img
++sanders: lin0-sanders-cache.img lin0-sanders-root.img
++
+ # --- meta -------------------------------------------------------------------
+ 
+ .PHONY: all help list clean distclean umount-rootfs mount-rootfs rpizero-img
+diff --git a/README.md b/README.md
+index 0a96f3e..5b3b011 100644
+--- a/README.md
++++ b/README.md
+@@ -44,10 +44,11 @@ tarball.
+ 
+ ```sh
+ make x86_64        # userland only (no kernel)
+-make x86_64-generic       # that userland + Linux 7.2.12 for PCs/VMs
++make x86_64-generic       # that userland + Linux 7.3.8 for PCs/VMs
+ make pinebookpro
+ make rpizero       # also: make rpizero-img
+ make radxacm5io    # rootfs tarball + hybrid disk image
++make sanders       # Moto G5s Plus cache image + root image
+ ```
+ 
+ Bare `make` builds the host architecture when that name is a platform
+@@ -55,7 +56,9 @@ Bare `make` builds the host architecture when that name is a platform
+ the platform list and exits.
+ 
+ On macOS, `make x86_64-generic` and `make radxacm5io` run the compile in Docker.
+-Other platforms expect a Linux host (they chroot into the new rootfs).
++`make sanders` packs its images on the host (`mke2fs`); compiling that kernel
++still needs `aarch64-linux-gnu-gcc` and the sanders kernel tree. Other
++platforms expect a Linux host (they chroot into the new rootfs).
+ 
+ Edit `configs/&lt;platform&gt;-*.config`, `etc/*`, or `init`, then rebuild — Make
+ only rebuilds what changed.
+@@ -90,6 +93,7 @@ have no kernel; the rest do. Raspberry Pi Zero is build-only (not published).
+ | rpi cm5 + io board   |  51M | 06bb5b9fdda241a9 | make rpi-cm5io   |
+ | radxa cm5 + io       |  27M | 0af2d1501e4e6c82 | make radxacm5io  |
+ | rpi zero / zero w    |    — | (local)          | make rpizero     |
++| moto g5s plus        |    — | (local)          | make sanders     |
+ +----------------------+------+------------------+------------------+
+ ```
+ 
+@@ -119,7 +123,7 @@ name. Kernel name is platform-specific (`vmlinuz`, `Image`, `zImage`, …).
+ ### x86_64-generic (kernel + userland)
+ 
+ `make x86_64-generic` builds the same musl/tcc userland as `x86_64` plus the current
+-stable kernel (7.2.12) with the usual PC and VM drivers built in (no initrd):
++stable kernel (7.3.8) with the usual PC and VM drivers built in (no initrd):
+ AHCI, NVMe, virtio, USB HID/storage, EFI stub, VGA/simpledrm, e1000/e1000e/r8169.
+ 
+ The tarball includes one kernel, `/boot/vmlinuz` (EFI-stub bzImage). There is
+@@ -226,17 +230,55 @@ U-Boot offers two root choices: `root=/dev/mmcblk0p3` (eMMC partition 3) and
+ `root=LABEL=lin0root`. Pick one from the boot menu if the default does not
+ find the rootfs.
+ 
++## Moto G5s Plus (sanders)
++
++`make sanders` writes two images from the arm64 userland and the sanders
++mainline kernel (`configs/sanders-linux.config` merged onto `defconfig`):
++
++| Output | Purpose |
++| --- | --- |
++| `lin0-sanders-cache.img` | 256 MiB ext2, label `boot`. Kernel, DTB, extlinux, Wi-Fi and modem modules |
++| `lin0-sanders-root.img` | 256 MiB ext4, label `lin0root`. arm64 userland with the sanders init |
++
++The kernel is not this repo's `LINUXVER`. It is msm8953-mainline 7.3
++(`SANDERS_LINUX_BRANCH`, cloned to `../msm8953-linux`) plus
++`patches/linux-sanders-*.patch`: the board dts, a QRTR name-server fix,
++the Tianma and BOE panel drivers, DSI PHY, touchscreen and Wi-Fi fixes.
++Wi-Fi (`qcom_wcnss_pil`, `wcn36xx`), the modem (`qcom_q6v5_mss`,
++`rmtfs_mem`) and mobile data (`ipa2-lite`, `rmnet`) are modules. Init
++copies them off the cache partition after the root disk is mounted.
++The modem is not started from init. `ipa-session` starts it and brings
++up IPv6 mobile data on `rmnet0`; the status screen shows carrier,
++signal and address. See `pkg/sanders/README.md`.
++
++Boot is lk2nd, already installed in the `boot` and `recovery` partitions.
++Those two partitions stay as they are.
++
++### Flash
++
++Motorola robot menu (green android, fastboot). Write cache only:
++
++```sh
++fastboot flash cache lin0-sanders-cache.img
++fastboot reboot
++```
++
++`fastboot flash boot` and `fastboot flash recovery` replace lk2nd. Do not
++run them. The robot menu rejects `fastboot flash userdata`. The root image
++is for a loader that allows it (lk2nd). On a phone that already has the
++lin0 root, the cache image is the update: extlinux mounts `mmcblk0p54`.
++
+ ## Build from source
+ 
+ The tree is one Makefile. It fetches musl 1.2.6, TinyCC, toybox, mksh,
+ GNU make, BearSSL, and libtls-bearssl, then chroots into the new rootfs
+-to self-host tcc. Most platforms also build a kernel (no initrd). Generic
+-uses Linux 7.2.12; the others use 6.13.3. Radxa follows Linus’s tree
++to self-host tcc. Most platforms also build a kernel (no initrd), all
++on Linux 7.3.8. Sanders uses msm8953-mainline 7.3. Radxa follows Linus’s tree
+ (`RADXA_LINUXVER`, default `master`).
+ 
+ Need a C toolchain on the host (`gcc`, `make`, `bison`, `flex`, `bc`).
+-The chroot step needs Linux. On macOS only `x86_64-generic` and `radxacm5io`
+-are wired through Docker.
++The chroot step needs Linux. On macOS, `x86_64-generic` and `radxacm5io`
++compile in Docker. `sanders` packs on the host.
+ 
+ ```sh
+ git clone https://terminal.pink/lin0
+diff --git a/configs/sanders-linux.config b/configs/sanders-linux.config
+new file mode 100644
+index 0000000..f46fdff
+--- /dev/null
++++ b/configs/sanders-linux.config
+@@ -0,0 +1,384 @@
++# Moto G5s Plus (sanders) kernel fragment. Merge onto arm64 defconfig
++# of the sanders mainline tree (not lin0's LINUXVER):
++#
++#   make ARCH=arm64 defconfig
++#   scripts/kconfig/merge_config.sh -m .config configs/sanders-linux.config
++#   make ARCH=arm64 olddefconfig
++#
++# make sanders-kernel does that.
++# Wi-Fi (QCOM_WCNSS_PIL, WCN36XX) and the modem (QCOM_Q6V5_MSS) are
++# modules. lin0 init loads them after the root disk is mounted.
++
++# Framebuffer console (mostrar dmesg na tela do aparelho)
++CONFIG_FB=y
++CONFIG_FB_SIMPLE=y
++CONFIG_FRAMEBUFFER_CONSOLE=y
++CONFIG_FRAMEBUFFER_CONSOLE_DEFERRED_TAKEOVER=y
++CONFIG_LOGO=y
++CONFIG_LOGO_LINUX_CLUT224=y
++
++# DRM SimpleDRM — expoe o simple-framebuffer do bootloader como
++# /dev/dri/card0 com um connector "Virtual-1". Necessario pra Wayland
++# (weston, cage, sway) e GBM. Builtin pq nao temos modprobe no
++# initramfs e o phone ainda nao tem driver de painel real
++# (Tianma NT35596/DJN ILI7807D nao tem driver mainline).
++# Renderer e software (pixman) — Adreno 506 (freedreno) ficaria
++# ocioso ate termos painel DRM real.
++CONFIG_DRM=y
++CONFIG_DRM_SIMPLEDRM=y
++# FBDEV emulado pelo DRM (mantem /dev/fb0 funcional pro fbcon do tty1).
++CONFIG_DRM_FBDEV_EMULATION=y
++CONFIG_DRM_FBDEV_OVERALLOC=100
++# DRM MSM nativo (Display Subsystem MDSS / MDP5 / DSI / DSI-PHY-14nm)
++# Dependencias diretas do DRM_MSM que precisam ser builtin pra nao restringi-lo a modulo (=m):
++CONFIG_QCOM_OCMEM=y
++CONFIG_QCOM_LLCC=y
++# Subsistema de Audio Qualcomm (Hexagon ADSP PAS/PIL + QDSP6 + Codecs WCD PM8916/PM8953)
++# SOUND/SND (core ALSA) precisam ser explicitos e builtin — sem eles em =y,
++# CONFIG_SND_SOC=y sozinho e capado de volta pra =m pelo olddefconfig (um
++# filho tristate nao pode ser "mais forte" que o pai), derrubando toda a
++# cascata de audio pra modulo mesmo com cada CONFIG_SND_SOC_* individual
++# pedindo =y no fragment. Confirmado ao vivo 2026-09-03: CONFIG_SND=m
++# default do defconfig e a causa raiz, nao os symbols de audio em si.
++CONFIG_SOUND=y
++CONFIG_SND=y
++CONFIG_SND_SOC=y
++# sound/soc/qcom/Kconfig inteiro (todos os CONFIG_SND_SOC_QDSP6_*, APQ8016_SBC,
++# etc.) vive dentro de "menuconfig SND_SOC_QCOM" / "if SND_SOC_QCOM". Sem
++# forcar o menuconfig em si =y, TODO o resto dentro do if fica capado pra =m
++# pelo olddefconfig mesmo com cada symbol individual pedindo =y — foi o que
++# aconteceu aqui, confirmado ao vivo 2026-09-03 (SND=y/SND_SOC=y sozinhos nao
++# bastaram, SND_SOC_QCOM tambem precisa).
++CONFIG_SND_SOC_QCOM=y
++CONFIG_QCOM_Q6V5_PAS=y
++CONFIG_QCOM_APR=y
++CONFIG_SND_SOC_QDSP6=y
++CONFIG_SND_SOC_QDSP6_COMMON=y
++CONFIG_SND_SOC_QDSP6_CORE=y
++CONFIG_SND_SOC_QDSP6_AFE=y
++CONFIG_SND_SOC_QDSP6_AFE_DAI=y
++CONFIG_SND_SOC_QDSP6_AFE_CLOCKS=y
++CONFIG_SND_SOC_QDSP6_ADM=y
++CONFIG_SND_SOC_QDSP6_ROUTING=y
++CONFIG_SND_SOC_QDSP6_ASM=y
++CONFIG_SND_SOC_QDSP6_ASM_DAI=y
++# select's introduzidos numa versao mais nova do Kconfig do que a que o
++# fragment original foi escrito contra — sem forcar =y aqui, ficam =m
++# (dead, sem modprobe) e capam SND_SOC_QDSP6/APQ8016_SBC de volta pra =m
++# mesmo com os dois symbols de topo pedindo =y. Confirmado ao vivo
++# 2026-09-03.
++CONFIG_SND_SOC_QDSP6_APM=y
++CONFIG_SND_SOC_QDSP6_APM_DAI=y
++CONFIG_SND_SOC_QDSP6_APM_LPASS_DAI=y
++CONFIG_SND_SOC_QDSP6_PRM=y
++CONFIG_SND_SOC_QDSP6_PRM_LPASS_CLOCKS=y
++CONFIG_SND_SOC_QCOM_COMMON=y
++CONFIG_SND_SOC_LPASS_APQ8016=y
++CONFIG_SND_SOC_MSM8916_WCD_ANALOG=y
++CONFIG_SND_SOC_MSM8916_WCD_DIGITAL=y
++CONFIG_SND_SOC_APQ8016_SBC=y
++CONFIG_DRM_MSM=y
++CONFIG_DRM_MSM_MDP5=y
++CONFIG_DRM_MSM_DSI=y
++CONFIG_DRM_MSM_DSI_14NM_PHY=y
++# GPU Adreno 506 (freedreno) - msm-dpu + a5xx
++CONFIG_DRM_MSM_DPU=y
++CONFIG_DRM_MSM_HDMI=n
++# GPU zap shader (a506) - necessario pra GPU acelerada no msm8953
++CONFIG_QCOM_MDT_LOADER=y
++CONFIG_BACKLIGHT_CLASS_DEVICE=y
++CONFIG_BACKLIGHT_QCOM_WLED=y
++CONFIG_REGULATOR_QCOM_LABIBB=y
++CONFIG_DRM_PANEL_BOE_BS052FHM_A00_6C01=y
++CONFIG_DRM_PANEL_TIANMA_TL052VDXP02=y
++# Fonte grande pra display 1080x1920 portrait (16x32 = ~60 colunas legiveis).
++# Selecionada via cmdline `fbcon=font:TER16x32`.
++CONFIG_FONTS=y
++CONFIG_FONT_TER16x32=y
++
++# USB Gadget — CDC ACM como console serial via cabo USB.
++# Importante: builtin (=y), nao modulo (=m), pq o initramfs precisa criar
++# o gadget antes do rootfs estar montado.
++CONFIG_USB_GADGET=y
++CONFIG_USB_LIBCOMPOSITE=y
++CONFIG_USB_CONFIGFS=y
++CONFIG_USB_CONFIGFS_SERIAL=y
++CONFIG_USB_CONFIGFS_ACM=y
++CONFIG_USB_F_ACM=y
++CONFIG_U_SERIAL_CONSOLE=y
++# USB ethernet gadget (ECM) — pra ter rede sobre o mesmo cabo USB.
++# Trocamos NCM por ECM: NCM agrega pacotes em superblocos, e o cdc_ncm
++# no host estava perdendo bursts (host RX &lt;&lt; phone TX). ECM eh 1:1 sem
++# agregacao, mais estavel.
++CONFIG_USB_CONFIGFS_ECM=y
++CONFIG_USB_F_ECM=y
++CONFIG_USB_U_ETHER=y
++
++# Controlador USB DWC3 (Qualcomm glue + core). Builtin: lin0 has no modprobe.
++# HOST/GADGET/DUAL_ROLE are one Kconfig choice. DUAL_ROLE does not register
++# /sys/class/udc until a USB role switch selects peripheral, so lin0 never
++# binds the gadget and the Mac sees no device. Gadget-only mode registers
++# the peripheral UDC at probe. This micro-USB port is the cable to the host.
++CONFIG_USB_DWC3=y
++CONFIG_USB_DWC3_QCOM=y
++CONFIG_USB_DWC3_GADGET=y
++# CONFIG_USB_DWC3_HOST is not set
++# CONFIG_USB_DWC3_DUAL_ROLE is not set
++
++# PHY USB 2.0 do msm8953 (qusb2). Defconfig deixa como modulo (=m), mas
++# como nao temos modprobe no initramfs, ele nunca carrega -&gt; dwc3 fica
++# deferred com "supplier 79000.phy not ready". Forcar builtin.
++CONFIG_PHY_QCOM_QUSB2=y
++
++# Touchscreen Focaltech FT5436 (descoberto via DTB stock Android: i2c@78b7000
++# addr 0x38, VDD=pm8953_l10, VCC_I2C=pm8953_l5). Driver mainline edt-ft5x06
++# suporta variante ft5426 que e compativel com ft5436. Builtin para ter input
++# disponivel desde o early boot.
++CONFIG_INPUT_EVDEV=y
++CONFIG_INPUT_TOUCHSCREEN=y
++CONFIG_TOUCHSCREEN_EDT_FT5X06=y
++
++# uinput — bluetoothd cria um dispositivo virtual de input pro AVRCP
++# (controle de mídia do celular: play/pause/next no sink A2DP). Sem isso
++# o bluetoothd loga "AVRCP: failed to create uinput" e as teclas de mídia
++# do telefone não chegam no Linux. Builtin (sem modprobe no rootfs).
++CONFIG_INPUT_UINPUT=y
++
++# Landlock LSM (sandbox) — pacman usa em userspace pra isolar downloads.
++# Sem isso, pacman -Sy falha com "Landlock is not supported by kernel".
++CONFIG_SECURITY_LANDLOCK=y
++
++# Wi-Fi (WCN3680B "pronto" + wcn36xx). The stack below stays built in.
++# The two drivers that call request_firmware() are modules: they used to
++# probe from do_initcalls(), before prepare_namespace() mounts the root
++# disk, so /lib/firmware was not there yet. lin0 init modprobes them
++# after the disk is mounted. Toybox modprobe is /bin/modprobe.
++#   - RFKILL=y  (if this is =m, CFG80211 is forced to =m)
++CONFIG_RFKILL=y
++CONFIG_RFKILL_INPUT=y
++CONFIG_CFG80211=y
++CONFIG_MAC80211=y
++CONFIG_WLAN=y
++CONFIG_WLAN_VENDOR_ATH=y
++CONFIG_ATH_COMMON=y
++CONFIG_WCN36XX=m
++# Pronto remoteproc. Module, loaded from lin0 init.
++CONFIG_REMOTEPROC=y
++CONFIG_QCOM_PIL_INFO=y
++CONFIG_QCOM_WCNSS_PIL=m
++CONFIG_QCOM_WCNSS_CTRL=y
++# IPC: smd (control channel) + smp2p (sinais inter-processador)
++CONFIG_RPMSG_QCOM_SMD=y
++CONFIG_QCOM_SMP2P=y
++CONFIG_QCOM_SMEM=y
++CONFIG_QCOM_SMEM_STATE=y
++# SMD-backed RPMSG character device — necessario pra wcnss_ctrl falar
++# com o pronto via canal SMD WCNSS_CTRL
++CONFIG_RPMSG=y
++# These stay built in. Each one is a "depends on FOO || FOO=n" of
++# QCOM_WCNSS_PIL; FOO=m would still allow PIL=m, but then init would
++# have to modprobe the whole IPC stack before the Wi-Fi module.
++CONFIG_QCOM_SYSMON=y
++CONFIG_RPMSG_QCOM_GLINK=y
++CONFIG_RPMSG_QCOM_GLINK_SMEM=y
++CONFIG_QCOM_QMI_HELPERS=y
++# QRTR: socket family AF_QIPCRTR usado pelo qmi handle do wcnss_pil.
++# Sem isso, init falha com "failed to initialize qmi handle" e a iface
++# nao sobe.
++CONFIG_QRTR=y
++CONFIG_QRTR_SMD=y
++# Modem (msm8953-mss-pil). Already a module in defconfig; nothing loads
++# it unless init does. Firmware is qcom/msm8953/mba.mbn and modem.mdt.
++CONFIG_QCOM_Q6V5_MSS=m
++CONFIG_MODPROBE_PATH="/bin/modprobe"
++
++# Bluetooth WCN3680B (mesmo chip do Wi-Fi). Driver mainline btqcomsmd
++# usa o canal SMD ja exposto pelo wcnss — DT (`qcom,wcnss-bt`) ja vem
++# pronto no msm8953.dtsi como subnode de wcnss/smd-edge/wcnss_ctrl.
++# So precisa habilitar o subsistema BT + driver SMD.
++CONFIG_BT=y
++CONFIG_BT_BREDR=y
++CONFIG_BT_LE=y
++CONFIG_BT_LE_L2CAP_ECRED=y
++CONFIG_BT_QCOMSMD=y
++# selecionado por BT_QCOMSMD mas explicito por clareza
++CONFIG_BT_QCA=y
++# HIDP/RFCOMM uteis pra teclado/mouse/headset/SPP
++CONFIG_BT_HIDP=y
++CONFIG_BT_RFCOMM=y
++CONFIG_BT_BNEP=y
++
++
++# Sensor de proximidade + luz ambiente LiteON LTR559 (i2c_7 @ 0x23).
++# Driver mainline ltr501 cobre 501/559/301. Expoe via IIO. Builtin pq
++# initramfs nao tem modprobe (e o Phosh consome via iio-sensor-proxy).
++# Acel/giro NAO estao em i2c — passam pela SSC/DSP (sem mainline pratico).
++CONFIG_IIO=y
++CONFIG_LTR501=y
++# Renomeado no kernel upstream (era CONFIG_WCN36XX_DEBUG); confirmado
++# 2026-09-03 que o nome antigo nao existe mais e era silenciosamente
++# ignorado pelo merge_config.
++
++# PMIC Power-On (PON) — controla power-key e resin (volume down) no
++# pm8953. Sem isso, o pon@800 (qcom,pm8916-pon) fica deferred e o
++# node resin (qcom,pm8941-resin) nunca e criado — volume down morto.
++CONFIG_POWER_RESET_QCOM_PON=y
++
++CONFIG_WCN36XX_DEBUGFS=y
++
++# LED de notificacao frontal (MPP2 do pmi8950 via leds-gpio). Habilita
++# tambem o sysfs trigger pra heartbeat/timer/disk-activity etc.
++CONFIG_NEW_LEDS=y
++CONFIG_LEDS_CLASS=y
++CONFIG_LEDS_GPIO=y
++CONFIG_LEDS_TRIGGERS=y
++CONFIG_LEDS_TRIGGER_HEARTBEAT=y
++CONFIG_LEDS_TRIGGER_TIMER=y
++CONFIG_LEDS_TRIGGER_DEFAULT_ON=y
++
++# Netfilter/NAT — defconfig puro deixa NF_TABLES e NF_NAT desligados, o
++# que quebra o Docker (dockerd usa iptables-nft por padrao e precisa criar
++# a chain NAT "DOCKER"): "iptables: Failed to initialize nft: Protocol
++# not supported". Confirmado ao vivo em 2026-09-02 (docker.service em
++# crash loop). Sem isso nao ha bridge/NAT/port-publishing pra containers.
++CONFIG_NETFILTER=y
++CONFIG_NF_CONNTRACK=y
++CONFIG_NF_NAT=y
++CONFIG_NF_TABLES=y
++CONFIG_NF_TABLES_INET=y
++CONFIG_NFT_NAT=y
++CONFIG_NFT_MASQ=y
++CONFIG_NFT_CT=y
++CONFIG_NFT_CHAIN_NAT=y
++CONFIG_IP_NF_IPTABLES=y
++CONFIG_IP_NF_NAT=y
++CONFIG_IP_NF_TARGET_MASQUERADE=y
++CONFIG_IP_NF_FILTER=y
++CONFIG_NETFILTER_XTABLES=y
++CONFIG_NETFILTER_XT_NAT=y
++CONFIG_NETFILTER_XT_MATCH_CONNTRACK=y
++CONFIG_BRIDGE=y
++CONFIG_BRIDGE_NETFILTER=y
++CONFIG_VETH=y
++# xt_addrtype/xt_MASQUERADE — dockerd monta a chain "DOCKER" na tabela
++# nat-PREROUTING via `iptables -m addrtype --dst-type LOCAL -j DOCKER`.
++# Sem esses builtin, dockerd falha em "Extension addrtype revision 0 not
++# supported, missing kernel module?" no register do bridge driver.
++# Confirmado ao vivo em 2026-09-03 apos resolver o bloqueio NF_TABLES:
++# nftables ja inicializava, mas essa regra especifica ainda faltava.
++# Igual ao WCN36XX, precisa =y (nao =m): esse kernel nao roda
++# `make modules_install` nem tem /lib/modules pro build, entao qualquer
++# CONFIG=m vira uma feature morta sem modprobe possivel.
++CONFIG_NETFILTER_XT_MATCH_ADDRTYPE=y
++CONFIG_NETFILTER_XT_TARGET_MASQUERADE=y
++CONFIG_NETFILTER_XT_MATCH_MULTIPORT=y
++CONFIG_NETFILTER_XT_MARK=y
++CONFIG_NETFILTER_XT_TARGET_MARK=y
++# NFT_COMPAT — camada real que faz o binario "iptables-nft" (o que o
++# Docker usa) traduzir regras x_tables (addrtype, MASQUERADE, etc.) para
++# nf_tables. Sem isso as extensoes xt_* ficam com CONFIG=y mas o kernel
++# nao tem como registra-las no nft compat, e o userspace erra com
++# "Extension addrtype revision 0 not supported, missing kernel module?"
++# mesmo com xt_addrtype builtin. Confirmado ao vivo 2026-09-03: setar
++# so os matches/targets xt_* nao bastou, faltava este.
++CONFIG_NFT_COMPAT=y
++
++# OverlayFS — driver de storage padrao do Docker/containerd
++# (overlayfs snapshotter). Defconfig deixa =m, mas sem /lib/modules
++# nesse kernel (02-build-kernel.sh nao roda modules_install) vira
++# feature morta: "mount source: overlay ... err: no such device".
++# Confirmado ao vivo 2026-09-03 apos resolver NFT_COMPAT: `docker run
++# hello-world` puxou a imagem certinho (prova que rede/NAT funcionam)
++# mas falhou no mount do overlay do container.
++CONFIG_OVERLAY_FS=y
++
++# CPU Frequency Scaling &amp; Governors (cpufreq) — Kconfig scaffolding, ja
++# vinha =y por default no defconfig; explicito aqui so por clareza.
++# NAO resolve cpufreq sozinho: falta o driver de clock-controller de CPU
++# (APCS) do msm8953 no mainline (nao existe drivers/clk/qcom/apcs-msm8953.c
++# nem equivalente hoje). Sem isso o cpufreq-dt nao tem em que bindar —
++# ver comentario em dts/msm8953-motorola-sanders.dts. Confirmado ao vivo
++# 2026-09-02: /sys/devices/system/cpu/cpu0/cpufreq/ nao existe.
++CONFIG_CPU_FREQ=y
++CONFIG_CPU_FREQ_STAT=y
++CONFIG_CPU_FREQ_DEFAULT_GOV_SCHEDUTIL=y
++CONFIG_CPU_FREQ_GOV_PERFORMANCE=y
++CONFIG_CPU_FREQ_GOV_POWERSAVE=y
++CONFIG_CPU_FREQ_GOV_USERSPACE=y
++CONFIG_CPU_FREQ_GOV_ONDEMAND=y
++CONFIG_CPU_FREQ_GOV_CONSERVATIVE=y
++CONFIG_CPU_FREQ_GOV_SCHEDUTIL=y
++CONFIG_CPUFREQ_DT=y
++CONFIG_ENERGY_MODEL=y
++
++# Memory Swap &amp; zram (Compressão em RAM para otimização do eMMC)
++CONFIG_SWAP=y
++CONFIG_ZRAM=y
++CONFIG_ZSMALLOC=y
++CONFIG_ZBUD=y
++CONFIG_CRYPTO_LZ4=y
++CONFIG_CRYPTO_ZSTD=y
++
++# Qualcomm Hardware Watchdog &amp; Auto-Recovery (qcom-wdt)
++CONFIG_WATCHDOG=y
++CONFIG_WATCHDOG_CORE=y
++CONFIG_WATCHDOG_SYSFS=y
++CONFIG_QCOM_WDT=y
++
++
++
++# Bateria e Carregador — a topologia real (charger+fuel-gauge
++# integrados no PMI8996) esta corretamente descrita em
++# dts/msm8953-motorola-sanders.dts (&amp;pmi8950_smbcharger, &amp;pmi8950_fg)
++# + kernel/0004-pmi8950-battery-charger-nodes.patch, com dados
++# confirmados no DTB de fabrica real e DTB compilado/validado com
++# sucesso (labels e phandles resolvem certo). MAS nao ha config pra
++# habilitar aqui: nao existe driver mainline pra "qcom,pmi8996-smbchg"
++# nem "qcom,pmi8996-fg" (nenhum arquivo em drivers/power/supply/ nem
++# binding em Documentation/devicetree/bindings/power/supply/ os
++# menciona) — os nos ficam status=okay mas inertes ate alguem
++# escrever/portar esse driver. CONFIG_CHARGER_QCOM_SMBCHG e
++# CONFIG_BATTERY_QCOM_FG nao existem no Kconfig (nomes inventados,
++# nao confundir); CONFIG_BATTERY_QCOM_BATTMGR existe mas e pra outra
++# geracao de hardware (PMIC GLINK dos Snapdragon 8-gen via
++# AUXILIARY_BUS, nao o SPMI direto do PMI8950). Ver ROADMAP_AND_TODOS.md.
++CONFIG_POWER_SUPPLY=y
++CONFIG_POWER_SUPPLY_HWMON=y
++CONFIG_BATTERY_QCOM_PMI8996=y
++CONFIG_QCOM_SPMI_VADC=y
++
++# USB OTG Ethernet (host mode) — permite usar adaptadores USB-C para
++# Ethernet (CDC ECM, RNDIS, CDC NCM) quando o DWC3 troca pra host mode.
++# Necessario pra operacao standalone do servidor sem cabo USB ao PC.
++# Framework USB networking + drivers pra adaptadores comuns.
++CONFIG_USB_USBNET=y
++CONFIG_USB_NET_CDCETHER=y
++CONFIG_USB_NET_CDC_NCM=y
++CONFIG_USB_NET_CDC_SUBSET=y
++CONFIG_USB_NET_CDC_SUBSET_ENABLE=y
++CONFIG_USB_RNDIS_HOST=y
++
++# Touchscreen Synaptics RMI4 (usado pelo Moto G5 Plus / potter XT1683 no endereco I2C 0x20)
++CONFIG_RMI4_CORE=y
++CONFIG_RMI4_I2C=y
++CONFIG_RMI4_F11=y
++CONFIG_RMI4_F12=y
++CONFIG_RMI4_F1A=y
++CONFIG_RMI4_F30=y
++
++# Subsistema Hexagon FastRPC / RPMSG — comunicacao com o ADSP (audio e sensores DSPS/SSC)
++# NOTA: Manter desativado (=m ou nao setado) ate finalizar mapeamento de IOMMU no DTS.
++# CONFIG_ARCH_QCOM=y
++# CONFIG_QCOM_FASTRPC=y
++# CONFIG_RPMSG_CHAR=y
++
++# 7.3 (msm8953-mainline): IPA v2.6L via ipa2-lite, not the GSI ipa driver.
++# CONFIG_QCOM_IPA is not set
++CONFIG_QCOM_IPA2_LITE=m
++CONFIG_RMNET=m
++CONFIG_QCOM_RMTFS_MEM=m
++# The modem asks the AP for shared memory (msm8953.dtsi memshare node).
++CONFIG_QCOM_MEMSHARE_QMI_SERVICE=y
++# PMI8950 fuel gauge and charger (in-tree on 7.3).
++CONFIG_BATTERY_PMI8994_FG=y
++CONFIG_CHARGER_QCOM_SMBCHG=y
+diff --git a/patches/sanders-7.2/linux-sanders-0001-arm64-dts-qcom-add-moto-g5s-plus.patch b/patches/sanders-7.2/linux-sanders-0001-arm64-dts-qcom-add-moto-g5s-plus.patch
+new file mode 100644
+index 0000000..ef315f3
+--- /dev/null
++++ b/patches/sanders-7.2/linux-sanders-0001-arm64-dts-qcom-add-moto-g5s-plus.patch
+@@ -0,0 +1,1416 @@
++From: Brian Mayer &lt;bleemayer@gmail.com&gt;
++Subject: [PATCH] arm64: dts: qcom: add Motorola Moto G5s Plus (sanders)
++
++The Moto G5 Plus (potter) is upstream. The G5s Plus is not: no series
++for motorola,sanders is on linux-arm-msm. This adds the board dts, the
++dtb Makefile line, the USB gadget quirks used on this phone, the
++disabled PMI charger nodes from the stock DTB, and the two panel
++drivers the board node names.
++
++Applies to Linux 7.2. make sanders-kernel applies it when the sanders
++dts is not already in the kernel tree.
++
++---
++diff --git a/arch/arm64/boot/dts/qcom/Makefile b/arch/arm64/boot/dts/qcom/Makefile
++index 6f33c4e2f..c7a6d59e4 100644
++--- a/arch/arm64/boot/dts/qcom/Makefile
+++++ b/arch/arm64/boot/dts/qcom/Makefile
++@@ -457,3 +457,4 @@ x1p42100-lenovo-thinkbook-16-el2-dtbs	:= x1p42100-lenovo-thinkbook-16.dtb x1-el2
++ dtb-$(CONFIG_ARCH_QCOM)	+= x1p42100-lenovo-thinkbook-16.dtb x1p42100-lenovo-thinkbook-16-el2.dtb
++ x1p64100-microsoft-denali-el2-dtbs	:= x1p64100-microsoft-denali.dtb x1-el2.dtbo
++ dtb-$(CONFIG_ARCH_QCOM)	+= x1p64100-microsoft-denali.dtb x1p64100-microsoft-denali-el2.dtb
+++dtb-$(CONFIG_ARCH_QCOM) += msm8953-motorola-sanders.dtb
++diff --git a/arch/arm64/boot/dts/qcom/msm8953-motorola-sanders.dts b/arch/arm64/boot/dts/qcom/msm8953-motorola-sanders.dts
++new file mode 100644
++index 000000000..8cb3cb5e0
++--- /dev/null
+++++ b/arch/arm64/boot/dts/qcom/msm8953-motorola-sanders.dts
++@@ -0,0 +1,797 @@
+++// SPDX-License-Identifier: BSD-3-Clause
+++/*
+++ * Copyright (c) 2026, Brian Mayer &lt;bleemayer@gmail.com&gt;
+++ *
+++ * Motorola Moto G5s Plus (sanders), MSM8953 / PM8953 / PMI8950.
+++ * Same SoC and PMIC set as the Moto G5 Plus (potter). The panel is a
+++ * 1080x1920 Tianma TL052VDXP02 or BOE BS052FHM-A00-6C01; lk2nd selects
+++ * the compatible from the bootloader panel id.
+++ */
+++/dts-v1/;
+++
+++#include "msm8953.dtsi"
+++#include "pm8953.dtsi"
+++#include "pmi8950.dtsi"
+++
+++/delete-node/ &amp;cont_splash_mem;
+++/delete-node/ &amp;qseecom_mem;
+++
+++/ {
+++	model = "Motorola Moto G5s Plus";
+++	compatible = "motorola,sanders", "qcom,msm8953";
+++	chassis-type = "handset";
+++	qcom,msm-id = &lt;293 0&gt;;
+++	/* lk2nd matches one of the six sanders board-id pairs. */
+++	qcom,board-id = &lt;0x4B 0x8100&gt;,
+++			&lt;0x4B 0x8200&gt;,
+++			&lt;0x4B 0x8300&gt;,
+++			&lt;0x4B 0x83B0&gt;,
+++			&lt;0x4B 0x8400&gt;,
+++			&lt;0x4C 0x8400&gt;;
+++
+++	chosen {
+++		#address-cells = &lt;2&gt;;
+++		#size-cells = &lt;2&gt;;
+++		ranges;
+++
+++		framebuffer@90001000 {
+++			compatible = "simple-framebuffer";
+++			/* Same size as cont_splash_mem. simplefb maps the whole reg. */
+++			reg = &lt;0 0x90001000 0 (1080 * 1920 * 3)&gt;;
+++
+++			width = &lt;1080&gt;;
+++			height = &lt;1920&gt;;
+++			stride = &lt;(1080 * 3)&gt;;
+++			format = "r8g8b8";
+++
+++			power-domains = &lt;&amp;gcc MDSS_GDSC&gt;;
+++
+++			clocks = &lt;&amp;gcc GCC_MDSS_AHB_CLK&gt;,
+++				 &lt;&amp;gcc GCC_MDSS_AXI_CLK&gt;,
+++				 &lt;&amp;gcc GCC_MDSS_VSYNC_CLK&gt;,
+++				 &lt;&amp;gcc GCC_MDSS_MDP_CLK&gt;,
+++				 &lt;&amp;gcc GCC_MDSS_BYTE0_CLK&gt;,
+++				 &lt;&amp;gcc GCC_MDSS_PCLK0_CLK&gt;,
+++				 &lt;&amp;gcc GCC_MDSS_ESC0_CLK&gt;;
+++		};
+++	};
+++
+++	gpio-keys {
+++		compatible = "gpio-keys";
+++
+++		pinctrl-names = "default";
+++		pinctrl-0 = &lt;&amp;gpio_key_default&gt;;
+++
+++		key-volume-up {
+++			label = "Volume Up";
+++			gpios = &lt;&amp;tlmm 85 GPIO_ACTIVE_LOW&gt;;
+++			linux,code = &lt;KEY_VOLUMEUP&gt;;
+++		};
+++	};
+++	reserved-memory {
+++		qseecom_mem: qseecom@84300000 {
+++			reg = &lt;0x0 0x84300000 0x0 0x2000000&gt;;
+++			no-map;
+++		};
+++
+++		cont_splash_mem: cont-splash@90001000 {
+++			reg = &lt;0x0 0x90001000 0x0 (1080 * 1920 * 3)&gt;;
+++			no-map;
+++		};
+++
+++		reserved@aefd2000 {
+++			reg = &lt;0x0 0xaefd2000 0x0 0x2e000&gt;;
+++			no-map;
+++		};
+++
+++		reserved@eefe4000 {
+++			reg = &lt;0x0 0xeefe4000 0x0 0x1c000&gt;;
+++			no-map;
+++		};
+++
+++		ramoops@ef000000 {
+++			compatible = "ramoops";
+++			reg = &lt;0x0 0xef000000 0x0 0x80000&gt;;
+++			console-size = &lt;0x40000&gt;;
+++			ftrace-size = &lt;0&gt;;
+++			record-size = &lt;0x3f800&gt;;
+++			pmsg-size = &lt;0x800&gt;;
+++		};
+++	};
+++
+++	vph_pwr: vph-pwr-regulator {
+++		compatible = "regulator-fixed";
+++		regulator-name = "vph_pwr";
+++		regulator-always-on;
+++		regulator-boot-on;
+++	};
+++
+++	/* Design values from the stock DTB. No mainline charger driver yet. */
+++	battery: battery {
+++		compatible = "simple-battery";
+++		charge-full-design-microamp-hours = &lt;3038000&gt;;
+++		voltage-min-design-microvolt = &lt;3400000&gt;;
+++		voltage-max-design-microvolt = &lt;4400000&gt;;
+++		constant-charge-current-max-microamp = &lt;1000000&gt;;
+++	};
+++};
+++
+++
+++
+++&amp;gpu {
+++	/* The SoC node defaults to disabled. */
+++	status = "okay";
+++};
+++
+++&amp;zap_shader_region {
+++	/* 0x81800000 overlaps kernel text on this memory map. */
+++	reg = &lt;0x0 0x92100000 0x0 0x2000&gt;;
+++};
+++
+++&amp;gpu_zap_shader {
+++	/* Per-device path, same layout as potter. */
+++	firmware-name = "qcom/msm8953/motorola/sanders/a506_zap.mdt";
+++};
+++
+++&amp;hsusb_phy {
+++	vdd-supply = &lt;&amp;pm8953_l3&gt;;
+++	vdda-pll-supply = &lt;&amp;pm8953_l7&gt;;
+++	vdda-phy-dpdm-supply = &lt;&amp;pm8953_l13&gt;;
+++
+++	status = "okay";
+++};
+++
+++&amp;i2c_3 {
+++	status = "okay";
+++	clock-frequency = &lt;400000&gt;;
+++
+++	/* PIO. The mainline DMA path faults on this controller. */
+++	/delete-property/ dmas;
+++	/delete-property/ dma-names;
+++
+++	/* Focaltech FT5436 is on this bus on some units. Left disabled:
+++	 * the Synaptics controller below owns GPIO 65. */
+++	touchscreen@38 {
+++		reg = &lt;0x38&gt;;
+++		compatible = "focaltech,ft5426";
+++		status = "disabled";
+++
+++		interrupt-parent = &lt;&amp;tlmm&gt;;
+++		interrupts = &lt;65 IRQ_TYPE_EDGE_FALLING&gt;;
+++
+++		vcc-supply = &lt;&amp;pm8953_l10&gt;;
+++		iovcc-supply = &lt;&amp;pm8953_l5&gt;;
+++
+++		touchscreen-size-x = &lt;1080&gt;;
+++		touchscreen-size-y = &lt;1920&gt;;
+++	};
+++
+++	/* Synaptics RMI4. Reset is the GPIO 64 hog, IRQ is GPIO 65. */
+++	touchscreen@20 {
+++		compatible = "syna,rmi4-i2c";
+++		reg = &lt;0x20&gt;;
+++		status = "okay";
+++
+++		interrupt-parent = &lt;&amp;tlmm&gt;;
+++		interrupts = &lt;65 IRQ_TYPE_EDGE_FALLING&gt;;
+++
+++		syna,startup-delay-ms = &lt;100&gt;;
+++		vdd-supply = &lt;&amp;pm8953_l10&gt;;
+++		vio-supply = &lt;&amp;pm8953_l5&gt;;
+++
+++		#address-cells = &lt;1&gt;;
+++		#size-cells = &lt;0&gt;;
+++
+++		rmi4-f01@1 {
+++			reg = &lt;0x1&gt;;
+++			syna,nosleep-mode = &lt;1&gt;;
+++		};
+++
+++		rmi4-f12@12 {
+++			reg = &lt;0x12&gt;;
+++			syna,sensor-type = &lt;1&gt;;
+++			syna,clip-x-high = &lt;1080&gt;;
+++			syna,clip-y-high = &lt;1920&gt;;
+++			touchscreen-size-x = &lt;1080&gt;;
+++			touchscreen-size-y = &lt;1920&gt;;
+++		};
+++	};
+++};
+++
+++/* LiteON LTR559 ambient light and proximity. IMU devices are on the SSC. */
+++&amp;i2c_7 {
+++	status = "okay";
+++	clock-frequency = &lt;400000&gt;;
+++
+++	light-sensor@23 {
+++		compatible = "liteon,ltr559";
+++		reg = &lt;0x23&gt;;
+++
+++		vdd-supply = &lt;&amp;pm8953_l10&gt;;
+++		vddio-supply = &lt;&amp;pm8953_l6&gt;;
+++
+++		interrupt-parent = &lt;&amp;tlmm&gt;;
+++		interrupts = &lt;86 IRQ_TYPE_EDGE_FALLING&gt;;
+++
+++		proximity-near-level = &lt;75&gt;;
+++	};
+++};
+++
+++&amp;pm8953_resin {
+++	linux,code = &lt;KEY_VOLUMEDOWN&gt;;
+++	status = "okay";
+++};
+++
+++&amp;pmi8950_wled {
+++	qcom,current-limit-microamp = &lt;25000&gt;;
+++	qcom,num-strings = &lt;3&gt;;
+++	qcom,external-pfet;
+++	qcom,cabc;
+++
+++	status = "okay";
+++};
+++
+++&amp;rpm_requests {
+++	regulators {
+++		compatible = "qcom,rpm-pm8953-regulators";
+++		vdd_s1-supply = &lt;&amp;vph_pwr&gt;;
+++		vdd_s2-supply = &lt;&amp;vph_pwr&gt;;
+++		vdd_s3-supply = &lt;&amp;vph_pwr&gt;;
+++		vdd_s4-supply = &lt;&amp;vph_pwr&gt;;
+++		vdd_s5-supply = &lt;&amp;vph_pwr&gt;;
+++		vdd_s6-supply = &lt;&amp;vph_pwr&gt;;
+++		vdd_s7-supply = &lt;&amp;vph_pwr&gt;;
+++		vdd_l1-supply = &lt;&amp;pm8953_s3&gt;;
+++		vdd_l2_l3-supply = &lt;&amp;pm8953_s3&gt;;
+++		vdd_l4_l5_l6_l7_l16_l19-supply = &lt;&amp;pm8953_s4&gt;;
+++		vdd_l8_l11_l12_l13_l14_l15-supply = &lt;&amp;vph_pwr&gt;;
+++		vdd_l9_l10_l17_l18_l22-supply = &lt;&amp;vph_pwr&gt;;
+++
+++		pm8953_s1: s1 {
+++			regulator-min-microvolt = &lt;863000&gt;;
+++			regulator-max-microvolt = &lt;1152000&gt;;
+++		};
+++
+++		pm8953_s3: s3 {
+++			regulator-min-microvolt = &lt;1224000&gt;;
+++			regulator-max-microvolt = &lt;1224000&gt;;
+++		};
+++
+++		pm8953_s4: s4 {
+++			regulator-min-microvolt = &lt;1896000&gt;;
+++			regulator-max-microvolt = &lt;2048000&gt;;
+++		};
+++
+++		pm8953_l1: l1 {
+++			regulator-min-microvolt = &lt;1000000&gt;;
+++			regulator-max-microvolt = &lt;1100000&gt;;
+++		};
+++
+++		pm8953_l2: l2 {
+++			regulator-min-microvolt = &lt;1000000&gt;;
+++			regulator-max-microvolt = &lt;1000000&gt;;
+++		};
+++
+++		pm8953_l3: l3 {
+++			regulator-min-microvolt = &lt;925000&gt;;
+++			regulator-max-microvolt = &lt;925000&gt;;
+++			regulator-allow-set-load;
+++		};
+++
+++		pm8953_l5: l5 {
+++			regulator-min-microvolt = &lt;1800000&gt;;
+++			regulator-max-microvolt = &lt;1800000&gt;;
+++		};
+++
+++		pm8953_l6: l6 {
+++			regulator-min-microvolt = &lt;1800000&gt;;
+++			regulator-max-microvolt = &lt;1800000&gt;;
+++			regulator-always-on;
+++		};
+++
+++		pm8953_l7: l7 {
+++			regulator-min-microvolt = &lt;1800000&gt;;
+++			regulator-max-microvolt = &lt;1900000&gt;;
+++		};
+++
+++		pm8953_l8: l8 {
+++			regulator-min-microvolt = &lt;2900000&gt;;
+++			regulator-max-microvolt = &lt;2900000&gt;;
+++		};
+++
+++		pm8953_l9: l9 {
+++			regulator-min-microvolt = &lt;3000000&gt;;
+++			regulator-max-microvolt = &lt;3300000&gt;;
+++		};
+++
+++		pm8953_l10: l10 {
+++			/* Touchscreen VDD. Kept on. */
+++			regulator-min-microvolt = &lt;2850000&gt;;
+++			regulator-max-microvolt = &lt;2850000&gt;;
+++			regulator-always-on;
+++		};
+++
+++		pm8953_l11: l11 {
+++			regulator-min-microvolt = &lt;2800000&gt;;
+++			regulator-max-microvolt = &lt;3000000&gt;;
+++		};
+++
+++		pm8953_l12: l12 {
+++			regulator-min-microvolt = &lt;1800000&gt;;
+++			regulator-max-microvolt = &lt;3000000&gt;;
+++		};
+++
+++		pm8953_l13: l13 {
+++			regulator-min-microvolt = &lt;3075000&gt;;
+++			regulator-max-microvolt = &lt;3125000&gt;;
+++		};
+++
+++		pm8953_l15: l15 {
+++			regulator-min-microvolt = &lt;1800000&gt;;
+++			regulator-max-microvolt = &lt;1800000&gt;;
+++		};
+++
+++		pm8953_l16: l16 {
+++			regulator-min-microvolt = &lt;1800000&gt;;
+++			regulator-max-microvolt = &lt;1800000&gt;;
+++		};
+++
+++		pm8953_l17: l17 {
+++			regulator-min-microvolt = &lt;2800000&gt;;
+++			regulator-max-microvolt = &lt;3000000&gt;;
+++		};
+++
+++		pm8953_l19: l19 {
+++			regulator-min-microvolt = &lt;1200000&gt;;
+++			regulator-max-microvolt = &lt;1350000&gt;;
+++		};
+++
+++		pm8953_l22: l22 {
+++			regulator-always-on;
+++			regulator-min-microvolt = &lt;2800000&gt;;
+++			regulator-max-microvolt = &lt;2850000&gt;;
+++		};
+++
+++		pm8953_l23: l23 {
+++			regulator-min-microvolt = &lt;975000&gt;;
+++			regulator-max-microvolt = &lt;1225000&gt;;
+++		};
+++	};
+++};
+++
+++&amp;sdhc_1 {
+++	vmmc-supply = &lt;&amp;pm8953_l8&gt;;
+++	vqmmc-supply = &lt;&amp;pm8953_l5&gt;;
+++
+++	status = "okay";
+++};
+++
+++&amp;sdhc_2 {
+++	vmmc-supply = &lt;&amp;pm8953_l11&gt;;
+++	vqmmc-supply = &lt;&amp;pm8953_l12&gt;;
+++
+++	cd-gpios = &lt;&amp;tlmm 133 GPIO_ACTIVE_LOW&gt;;
+++
+++	pinctrl-names = "default", "sleep";
+++	pinctrl-0 = &lt;&amp;sdc2_clk_on &amp;sdc2_cmd_on &amp;sdc2_data_on &amp;sdc2_cd_off&gt;;
+++	pinctrl-1 = &lt;&amp;sdc2_clk_off &amp;sdc2_cmd_off &amp;sdc2_data_off &amp;sdc2_cd_off&gt;;
+++
+++	status = "okay";
+++};
+++
+++&amp;tlmm {
+++	gpio-reserved-ranges = &lt;1 2&gt;, &lt;96 4&gt;, &lt;111 1&gt;, &lt;126 1&gt;;
+++
+++	/* Hold the touchscreen out of reset. */
+++	ts-reset-hog {
+++		gpio-hog;
+++		gpios = &lt;64 GPIO_ACTIVE_HIGH&gt;;
+++		output-high;
+++		line-name = "touchscreen-reset";
+++	};
+++
+++	ts_reset: ts-reset-state {
+++		pins = "gpio64";
+++		function = "gpio";
+++		drive-strength = &lt;2&gt;;
+++		bias-pull-up;
+++		output-high;
+++	};
+++
+++	pmx_mdss_default: pmx-mdss-default-state {
+++		pins = "gpio61";
+++		function = "gpio";
+++		drive-strength = &lt;8&gt;;
+++		bias-disable;
+++		output-high;
+++	};
+++
+++	pmx_mdss_sleep: pmx-mdss-sleep-state {
+++		pins = "gpio61";
+++		function = "gpio";
+++		drive-strength = &lt;2&gt;;
+++		bias-pull-down;
+++	};
+++
+++	cdc_pdm_lines_act: pdm-lines-on-pins {
+++		pins = "gpio69", "gpio73", "gpio74";
+++		function = "cdc_pdm0";
+++		drive-strength = &lt;8&gt;;
+++	};
+++
+++	cdc_pdm_lines_sus: pdm-lines-off-pins {
+++		pins = "gpio69", "gpio73", "gpio74";
+++		function = "cdc_pdm0";
+++		drive-strength = &lt;2&gt;;
+++		bias-disable;
+++	};
+++
+++	cdc_pdm_lines_2_act: pdm-lines-2-on-pins {
+++		pins = "gpio70", "gpio71", "gpio72";
+++		function = "cdc_pdm0";
+++		drive-strength = &lt;8&gt;;
+++	};
+++
+++	cdc_pdm_lines_2_sus: pdm-lines-2-off-pins {
+++		pins = "gpio70", "gpio71", "gpio72";
+++		function = "cdc_pdm0";
+++		drive-strength = &lt;2&gt;;
+++		bias-disable;
+++	};
+++
+++	cdc_pdm_comp_lines_act: pdm-comp-lines-on-pins {
+++		pins = "gpio67", "gpio68";
+++		function = "cdc_pdm0";
+++		drive-strength = &lt;8&gt;;
+++	};
+++
+++	cdc_pdm_comp_lines_sus: pdm-comp-lines-off-pins {
+++		pins = "gpio67", "gpio68";
+++		function = "cdc_pdm0";
+++		drive-strength = &lt;2&gt;;
+++		bias-disable;
+++	};
+++
+++	gpio_key_default: gpio-key-default-state {
+++		pins = "gpio85";
+++		function = "gpio";
+++		drive-strength = &lt;2&gt;;
+++		bias-pull-up;
+++	};
+++};
+++
+++&amp;usb3 {
+++	status = "okay";
+++};
+++
+++&amp;usb3_dwc3 {
+++	/delete-property/ usb-role-switch;
+++	dr_mode = "peripheral";
+++};
+++
+++/* WCN3680B. Supplies match the stock qcom,wcnss-wlan node. */
+++&amp;wcnss {
+++	vddpx-supply = &lt;&amp;pm8953_l5&gt;;
+++
+++	status = "okay";
+++};
+++
+++&amp;wcnss_iris {
+++	compatible = "qcom,wcn3680";
+++
+++	vddxo-supply = &lt;&amp;pm8953_l7&gt;;
+++	vddrfa-supply = &lt;&amp;pm8953_l19&gt;;
+++	vddpa-supply = &lt;&amp;pm8953_l9&gt;;
+++	vdddig-supply = &lt;&amp;pm8953_l5&gt;;
+++};
+++
+++/* Hexagon modem. The SoC node defaults to disabled. pll is the 1.8 V XO. */
+++&amp;mpss {
+++	status = "okay";
+++	pll-supply = &lt;&amp;pm8953_l7&gt;;
+++	firmware-name = "qcom/msm8953/mba.mbn",
+++			"qcom/msm8953/modem.mdt";
+++
+++};
+++
+++/* IPA v2.6L. Downstream wrapper is 0x07900000; register block is at
+++ * +0x40000 and the BAM is at 0x07904000. Packet data uses these BAM
+++ * pipes, not the msm8916 bam-dmux block. */
+++&amp;soc {
+++	ipa_bam: dma-controller@7904000 {
+++		compatible = "qcom,bam-v1.7.0";
+++		reg = &lt;0x07904000 0x26934&gt;;
+++		interrupts = &lt;GIC_SPI 230 IRQ_TYPE_LEVEL_HIGH&gt;;
+++		clocks = &lt;&amp;rpmcc RPM_SMD_IPA_CLK&gt;;
+++		clock-names = "bam_clk";
+++		#dma-cells = &lt;1&gt;;
+++		qcom,ee = &lt;0&gt;;
+++		/* The modem owns this BAM. A local reset kills its pipes. */
+++		qcom,controlled-remotely;
+++	};
+++
+++	ipa: ipa@7940000 {
+++		compatible = "qcom,msm8953-ipa";
+++
+++		reg = &lt;0x07940000 0x5000&gt;,
+++		      &lt;0x07945000 0x2000&gt;;
+++		reg-names = "ipa-reg", "ipa-shared";
+++
+++		interrupts = &lt;GIC_SPI 228 IRQ_TYPE_EDGE_RISING&gt;;
+++		interrupt-names = "ipa";
+++
+++		clocks = &lt;&amp;rpmcc RPM_SMD_IPA_CLK&gt;;
+++		clock-names = "core";
+++
+++		interconnects = &lt;&amp;snoc MAS_IPA RPM_ALWAYS_TAG
+++				 &amp;bimc SLV_EBI RPM_ALWAYS_TAG&gt;,
+++				&lt;&amp;snoc MAS_IPA RPM_ALWAYS_TAG
+++				 &amp;snoc SLV_IMEM RPM_ALWAYS_TAG&gt;,
+++				&lt;&amp;bimc MAS_APPS_PROC RPM_ACTIVE_TAG
+++				 &amp;pcnoc SLV_IPA_CFG RPM_ACTIVE_TAG&gt;;
+++		interconnect-names = "memory",
+++				     "imem",
+++				     "config";
+++
+++		dmas = &lt;&amp;ipa_bam 2&gt;, &lt;&amp;ipa_bam 3&gt;, &lt;&amp;ipa_bam 4&gt;, &lt;&amp;ipa_bam 5&gt;;
+++		dma-names = "ap_lan_rx", "cmd_tx", "ap_modem_tx", "ap_modem_rx";
+++
+++		status = "okay";
+++	};
+++};
+++
+++&amp;soc {
+++	watchdog@b017000 {
+++		compatible = "qcom,kpss-wdt";
+++		reg = &lt;0x0b017000 0x1000&gt;;
+++		clocks = &lt;&amp;sleep_clk&gt;;
+++		status = "okay";
+++	};
+++};
+++
+++/* PMI charger and fuel gauge. No mainline driver matches these compatibles. */
+++&amp;pmi8950_smbcharger {
+++	monitored-battery = &lt;&amp;battery&gt;;
+++	status = "okay";
+++};
+++
+++&amp;pmi8950_fg {
+++	monitored-battery = &lt;&amp;battery&gt;;
+++	power-supplies = &lt;&amp;pmi8950_smbcharger&gt;;
+++	status = "okay";
+++};
+++
+++/*
+++ * MIPI-DSI panel. lk2nd replaces motorola,potter-panel with
+++ * tianma,tl052vdxp02 or boe,bs052fhm-a00-6c01 from the bootloader id.
+++ */
+++&amp;mdss {
+++	status = "okay";
+++};
+++
+++&amp;mdp {
+++	status = "okay";
+++};
+++
+++&amp;mdss_dsi0 {
+++	vdda-supply = &lt;&amp;pm8953_s3&gt;;
+++	vddio-supply = &lt;&amp;pm8953_l6&gt;;
+++
+++	status = "okay";
+++
+++	panel: panel@0 {
+++		compatible = "motorola,potter-panel", "tianma,tl052vdxp02";
+++		reg = &lt;0&gt;;
+++
+++		backlight = &lt;&amp;pmi8950_wled&gt;;
+++
+++		pinctrl-names = "default", "sleep";
+++		pinctrl-0 = &lt;&amp;pmx_mdss_default&gt;;
+++		pinctrl-1 = &lt;&amp;pmx_mdss_sleep&gt;;
+++
+++		reset-gpios = &lt;&amp;tlmm 61 GPIO_ACTIVE_LOW&gt;;
+++
+++		vsp-supply = &lt;&amp;lab&gt;;
+++		vsn-supply = &lt;&amp;ibb&gt;;
+++
+++		port {
+++			panel_in: endpoint {
+++				remote-endpoint = &lt;&amp;mdss_dsi0_out&gt;;
+++			};
+++		};
+++	};
+++};
+++
+++&amp;mdss_dsi0_out {
+++	data-lanes = &lt;0 1 2 3&gt;;
+++	remote-endpoint = &lt;&amp;panel_in&gt;;
+++};
+++
+++&amp;mdss_dsi0_phy {
+++	vcca-supply = &lt;&amp;pm8953_l3&gt;;
+++	status = "okay";
+++};
+++
+++/* ADSP. FastRPC is left out until the SMMU context is described. */
+++&amp;lpass {
+++	status = "okay";
+++
+++	/*
+++	smd-edge {
+++		fastrpc {
+++			compatible = "qcom,fastrpc";
+++			qcom,smd-channels = "fastrpcsmd-apps-dsp";
+++			label = "adsp";
+++			qcom,non-secure-domain;
+++
+++			#address-cells = &lt;1&gt;;
+++			#size-cells = &lt;0&gt;;
+++
+++			cb@1 {
+++				compatible = "qcom,fastrpc-compute-cb";
+++				reg = &lt;1&gt;;
+++			};
+++		};
+++	};
+++	*/
+++};
+++
+++&amp;spmi_bus {
+++	/* Analog codec on PM8953 USID 1, matching the stock DTB. */
+++	pmic@1 {
+++		wcd_codec: codec@f000 {
+++			compatible = "qcom,pm8916-wcd-analog-codec";
+++			reg = &lt;0xf000 0x200&gt;;
+++			reg-names = "pmic-codec-core";
+++			clocks = &lt;&amp;q6afecc LPASS_CLK_ID_INTERNAL_DIGITAL_CODEC_CORE
+++					   LPASS_CLK_ATTRIBUTE_COUPLE_NO&gt;;
+++			clock-names = "mclk";
+++			interrupt-parent = &lt;&amp;spmi_bus&gt;;
+++			interrupts = &lt;0x1 0xf0 0x0 IRQ_TYPE_NONE&gt;,
+++				     &lt;0x1 0xf0 0x1 IRQ_TYPE_NONE&gt;,
+++				     &lt;0x1 0xf0 0x2 IRQ_TYPE_NONE&gt;,
+++				     &lt;0x1 0xf0 0x3 IRQ_TYPE_NONE&gt;,
+++				     &lt;0x1 0xf0 0x4 IRQ_TYPE_NONE&gt;,
+++				     &lt;0x1 0xf0 0x5 IRQ_TYPE_NONE&gt;,
+++				     &lt;0x1 0xf0 0x6 IRQ_TYPE_NONE&gt;,
+++				     &lt;0x1 0xf0 0x7 IRQ_TYPE_NONE&gt;,
+++				     &lt;0x1 0xf1 0x0 IRQ_TYPE_NONE&gt;,
+++				     &lt;0x1 0xf1 0x1 IRQ_TYPE_NONE&gt;,
+++				     &lt;0x1 0xf1 0x2 IRQ_TYPE_NONE&gt;,
+++				     &lt;0x1 0xf1 0x3 IRQ_TYPE_NONE&gt;,
+++				     &lt;0x1 0xf1 0x4 IRQ_TYPE_NONE&gt;,
+++				     &lt;0x1 0xf1 0x5 IRQ_TYPE_NONE&gt;;
+++			interrupt-names = "cdc_spk_cnp_int",
+++					  "cdc_spk_clip_int",
+++					  "cdc_spk_ocp_int",
+++					  "mbhc_ins_rem_det1",
+++					  "mbhc_but_rel_det",
+++					  "mbhc_but_press_det",
+++					  "mbhc_ins_rem_det",
+++					  "mbhc_switch_int",
+++					  "cdc_ear_ocp_int",
+++					  "cdc_hphr_ocp_int",
+++					  "cdc_hphl_ocp_int",
+++					  "cdc_ear_cnp_int",
+++					  "cdc_hphr_cnp_int",
+++					  "cdc_hphl_cnp_int";
+++			#sound-dai-cells = &lt;1&gt;;
+++
+++			status = "okay";
+++
+++			qcom,micbias1-ext-cap;
+++			qcom,micbias2-ext-cap;
+++			qcom,hphl-jack-type-normally-open;
+++			qcom,mbhc-vthreshold-low = &lt;75 150 237 450 500&gt;;
+++			qcom,mbhc-vthreshold-high = &lt;75 150 237 450 500&gt;;
+++
+++			vdd-cdc-io-supply = &lt;&amp;pm8953_l5&gt;;
+++			vdd-cdc-tx-rx-cx-supply = &lt;&amp;pm8953_s4&gt;;
+++			vdd-micbias-supply = &lt;&amp;pm8953_l13&gt;;
+++		};
+++	};
+++};
+++
+++&amp;soc {
+++	lpass_codec: codec@c0f0000 {
+++		compatible = "qcom,msm8916-wcd-digital-codec";
+++		reg = &lt;0x0c0f0000 0x400&gt;;
+++		#sound-dai-cells = &lt;1&gt;;
+++
+++		clocks = &lt;&amp;q6afecc LPASS_CLK_ID_INTERNAL_DIGITAL_CODEC_CORE
+++				   LPASS_CLK_ATTRIBUTE_COUPLE_NO&gt;,
+++			 &lt;&amp;xo_board&gt;;
+++		clock-names = "mclk", "ahbix-clk";
+++		status = "okay";
+++	};
+++
+++	sound_card: sound-card@c051000 {
+++		compatible = "qcom,msm8953-qdsp6-sndcard";
+++		reg = &lt;0x0c051000 0x4&gt;,
+++		      &lt;0x0c051004 0x4&gt;,
+++		      &lt;0x0c055000 0x4&gt;,
+++		      &lt;0x0c052000 0x4&gt;;
+++		reg-names = "mic-iomux",
+++			    "spkr-iomux",
+++			    "pri-iomux",
+++			    "quin-iomux";
+++
+++		model = "motorola-sanders";
+++
+++		pinctrl-names = "default", "sleep";
+++		pinctrl-0 = &lt;&amp;cdc_pdm_lines_act &amp;cdc_pdm_lines_2_act &amp;cdc_pdm_comp_lines_act&gt;;
+++		pinctrl-1 = &lt;&amp;cdc_pdm_lines_sus &amp;cdc_pdm_lines_2_sus &amp;cdc_pdm_comp_lines_act&gt;;
+++
+++		audio-routing =
+++			"AMIC1", "MIC BIAS External1",
+++			"AMIC2", "MIC BIAS External2",
+++			"AMIC3", "MIC BIAS External1",
+++			"MM_DL1", "MultiMedia1 Playback",
+++			"MM_DL3", "MultiMedia3 Playback",
+++			"MM_DL4", "MultiMedia4 Playback",
+++			"MultiMedia2 Capture", "MM_UL2";
+++
+++		status = "okay";
+++
+++		mm1-dai-link {
+++			link-name = "MultiMedia1";
+++			cpu {
+++				sound-dai = &lt;&amp;q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA1&gt;;
+++			};
+++		};
+++
+++		mm2-dai-link {
+++			link-name = "MultiMedia2";
+++			cpu {
+++				sound-dai = &lt;&amp;q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA2&gt;;
+++			};
+++		};
+++
+++		mm3-dai-link {
+++			link-name = "MultiMedia3";
+++			cpu {
+++				sound-dai = &lt;&amp;q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA3&gt;;
+++			};
+++		};
+++
+++		mm4-dai-link {
+++			link-name = "MultiMedia4";
+++			cpu {
+++				sound-dai = &lt;&amp;q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA4&gt;;
+++			};
+++		};
+++
+++		primary-mi2s-dai-link {
+++			link-name = "Primary MI2S";
+++			cpu {
+++				sound-dai = &lt;&amp;q6afedai PRIMARY_MI2S_RX&gt;;
+++			};
+++
+++			platform {
+++				sound-dai = &lt;&amp;q6routing&gt;;
+++			};
+++
+++			codec {
+++				sound-dai = &lt;&amp;lpass_codec 0&gt;, &lt;&amp;wcd_codec 0&gt;;
+++			};
+++		};
+++
+++		tertiary-mi2s-dai-link {
+++			link-name = "Tertiary MI2S";
+++			cpu {
+++				sound-dai = &lt;&amp;q6afedai TERTIARY_MI2S_TX&gt;;
+++			};
+++
+++			platform {
+++				sound-dai = &lt;&amp;q6routing&gt;;
+++			};
+++
+++			codec {
+++				sound-dai = &lt;&amp;lpass_codec 1&gt;, &lt;&amp;wcd_codec 1&gt;;
+++			};
+++		};
+++	};
+++};
+++
+++
+++
++diff --git a/arch/arm64/boot/dts/qcom/msm8953.dtsi b/arch/arm64/boot/dts/qcom/msm8953.dtsi
++index 753167c3f..d99af3524 100644
++--- a/arch/arm64/boot/dts/qcom/msm8953.dtsi
+++++ b/arch/arm64/boot/dts/qcom/msm8953.dtsi
++@@ -1542,6 +1542,11 @@ usb3_dwc3: usb@7000000 {
++ 				snps,usb2-gadget-lpm-disable;
++ 				snps,dis-u1-entry-quirk;
++ 				snps,dis-u2-entry-quirk;
+++				/* Keep the USB2 PHY out of suspend so gadget IN
+++				 * transfers complete without waiting for the next OUT.
+++				 */
+++				snps,dis_u2_susphy_quirk;
+++				snps,dis_enblslpm_quirk;
++ 				snps,is-utmi-l1-suspend;
++ 				snps,hird-threshold = /bits/ 8 &lt;0x00&gt;;
++ 
++diff --git a/arch/arm64/boot/dts/qcom/pmi8950.dtsi b/arch/arm64/boot/dts/qcom/pmi8950.dtsi
++index 5bd91a5cd..fe11a3e1d 100644
++--- a/arch/arm64/boot/dts/qcom/pmi8950.dtsi
+++++ b/arch/arm64/boot/dts/qcom/pmi8950.dtsi
++@@ -65,6 +65,31 @@ channel@f {
++ 			};
++ 		};
++ 
+++		/*
+++		 * Charger + fuel-gauge integrados no PMI8996, presentes no
+++		 * DTB de fabrica do Moto G5/G5s Plus (sanders/potter) mas
+++		 * ausentes deste dtsi upstream. Compatible/reg confirmados
+++		 * via decompilacao de msm8953-motorola-potter.dtb (stock).
+++		 * Lista de interrupts omitida de proposito: nao existe
+++		 * driver mainline pra nenhum dos dois compatible ainda
+++		 * (nem em drivers/power/supply/, nem documentado em
+++		 * Documentation/devicetree/bindings/power/supply/), entao
+++		 * reconstruir os ~30 triplos spmi sem como validar contra
+++		 * um driver real so adicionaria numeros nao verificaveis.
+++		 * status=disabled aqui; board dts habilita via override.
+++		 */
+++		pmi8950_smbcharger: smbchg@1000 {
+++			compatible = "qcom,pmi8996-smbchg";
+++			reg = &lt;0x1000&gt;;
+++			status = "disabled";
+++		};
+++
+++		pmi8950_fg: fuel-gauge@4000 {
+++			compatible = "qcom,pmi8996-fg";
+++			reg = &lt;0x4000&gt;;
+++			status = "disabled";
+++		};
+++
++ 		pmi8950_mpps: mpps@a000 {
++ 			compatible = "qcom,pmi8950-mpp", "qcom,spmi-mpp";
++ 			reg = &lt;0xa000&gt;;
++diff --git a/drivers/gpu/drm/panel/Kconfig b/drivers/gpu/drm/panel/Kconfig
++index 3eac4d0f8..a7e0d8cba 100644
++--- a/drivers/gpu/drm/panel/Kconfig
+++++ b/drivers/gpu/drm/panel/Kconfig
++@@ -1348,4 +1348,22 @@ config DRM_PANEL_XINPENG_XPP055C272
++ 	  Say Y here if you want to enable support for the Xinpeng
++ 	  XPP055C272 controller for 720x1280 LCD panels with MIPI/RGB/SPI
++ 	  system interfaces.
+++config DRM_PANEL_BOE_BS052FHM_A00_6C01
+++	tristate "BOE BS052FHM-A00-6C01 1080p DSI video mode panel"
+++	depends on OF
+++	depends on DRM_MIPI_DSI
+++	depends on BACKLIGHT_CLASS_DEVICE
+++	help
+++	  Say Y here if you want to enable support for the BOE
+++	  BS052FHM-A00-6C01 1080x1920 DSI panel found in Motorola Moto G5 Plus.
+++
+++config DRM_PANEL_TIANMA_TL052VDXP02
+++	tristate "Tianma TL052VDXP02 1080p DSI video mode panel"
+++	depends on OF
+++	depends on DRM_MIPI_DSI
+++	depends on BACKLIGHT_CLASS_DEVICE
+++	help
+++	  Say Y here if you want to enable support for the Tianma
+++	  TL052VDXP02 1080x1920 DSI panel found in Motorola Moto G5 Plus.
+++
++ endmenu
++diff --git a/drivers/gpu/drm/panel/Makefile b/drivers/gpu/drm/panel/Makefile
++index c2c5cf817..d4222b347 100644
++--- a/drivers/gpu/drm/panel/Makefile
+++++ b/drivers/gpu/drm/panel/Makefile
++@@ -131,3 +131,5 @@ obj-$(CONFIG_DRM_PANEL_VISIONOX_VTDR6130) += panel-visionox-vtdr6130.o
++ obj-$(CONFIG_DRM_PANEL_VISIONOX_R66451) += panel-visionox-r66451.o
++ obj-$(CONFIG_DRM_PANEL_WIDECHIPS_WS2401) += panel-widechips-ws2401.o
++ obj-$(CONFIG_DRM_PANEL_XINPENG_XPP055C272) += panel-xinpeng-xpp055c272.o
+++obj-$(CONFIG_DRM_PANEL_BOE_BS052FHM_A00_6C01) += panel-boe-bs052fhm-a00-6c01.o
+++obj-$(CONFIG_DRM_PANEL_TIANMA_TL052VDXP02) += panel-tianma-tl052vdxp02.o
++diff --git a/drivers/gpu/drm/panel/panel-boe-bs052fhm-a00-6c01.c b/drivers/gpu/drm/panel/panel-boe-bs052fhm-a00-6c01.c
++new file mode 100644
++index 000000000..20d276f55
++--- /dev/null
+++++ b/drivers/gpu/drm/panel/panel-boe-bs052fhm-a00-6c01.c
++@@ -0,0 +1,270 @@
+++// SPDX-License-Identifier: GPL-2.0-only
+++/*
+++ * Copyright (c) 2024 BOE BS052FHM-A00-6C01 MIPI-DSI Panel Driver
+++ * Generated from Motorola Moto G5 Plus vendor device tree.
+++ */
+++
+++#include &lt;linux/delay.h&gt;
+++#include &lt;linux/gpio/consumer.h&gt;
+++#include &lt;linux/module.h&gt;
+++#include &lt;linux/of.h&gt;
+++#include &lt;linux/regulator/consumer.h&gt;
+++
+++#include &lt;drm/drm_mipi_dsi.h&gt;
+++#include &lt;drm/drm_modes.h&gt;
+++#include &lt;drm/drm_panel.h&gt;
+++#include &lt;drm/drm_probe_helper.h&gt;
+++
+++struct boe_520_v0 {
+++	struct drm_panel panel;
+++	struct mipi_dsi_device *dsi;
+++	struct regulator_bulk_data supplies[2];
+++	struct gpio_desc *reset_gpio;
+++};
+++
+++static inline struct boe_520_v0 *to_boe_520_v0(struct drm_panel *panel)
+++{
+++	return container_of(panel, struct boe_520_v0, panel);
+++}
+++
+++static void boe_520_v0_reset(struct boe_520_v0 *ctx)
+++{
+++	gpiod_set_value_cansleep(ctx-&gt;reset_gpio, 0);
+++	usleep_range(5000, 6000);
+++	gpiod_set_value_cansleep(ctx-&gt;reset_gpio, 1);
+++	usleep_range(5000, 6000);
+++	gpiod_set_value_cansleep(ctx-&gt;reset_gpio, 0);
+++	usleep_range(5000, 6000);
+++	gpiod_set_value_cansleep(ctx-&gt;reset_gpio, 1);
+++	usleep_range(5000, 6000);
+++	gpiod_set_value_cansleep(ctx-&gt;reset_gpio, 0);
+++	msleep(20);
+++}
+++
+++static int boe_520_v0_on(struct boe_520_v0 *ctx)
+++{
+++	struct mipi_dsi_device *dsi = ctx-&gt;dsi;
+++	struct mipi_dsi_multi_context dsi_ctx = { .dsi = dsi };
+++
+++	mipi_dsi_dcs_write_seq_multi(&amp;dsi_ctx, 0xff, 0xee);
+++	mipi_dsi_dcs_write_seq_multi(&amp;dsi_ctx, 0x18, 0x40);
+++	mipi_dsi_usleep_range(&amp;dsi_ctx, 10000, 11000);
+++	mipi_dsi_dcs_write_seq_multi(&amp;dsi_ctx, 0x18, 0x00);
+++	mipi_dsi_msleep(&amp;dsi_ctx, 20);
+++	mipi_dsi_dcs_write_seq_multi(&amp;dsi_ctx, 0xff, 0x01);
+++	mipi_dsi_dcs_write_seq_multi(&amp;dsi_ctx, 0xfb, 0x01);
+++	mipi_dsi_dcs_write_seq_multi(&amp;dsi_ctx, 0x60, 0x0f);
+++	mipi_dsi_dcs_write_seq_multi(&amp;dsi_ctx, 0x6d, 0x33);
+++	mipi_dsi_dcs_write_seq_multi(&amp;dsi_ctx, 0x58, 0x82);
+++	mipi_dsi_dcs_write_seq_multi(&amp;dsi_ctx, 0x59, 0x00);
+++	mipi_dsi_dcs_write_seq_multi(&amp;dsi_ctx, 0x5a, 0x02);
+++	mipi_dsi_dcs_write_seq_multi(&amp;dsi_ctx, 0x5b, 0x00);
+++	mipi_dsi_dcs_write_seq_multi(&amp;dsi_ctx, 0x5c, 0x82);
+++	mipi_dsi_dcs_write_seq_multi(&amp;dsi_ctx, 0x5d, 0x80);
+++	mipi_dsi_dcs_write_seq_multi(&amp;dsi_ctx, 0x5e, 0x02);
+++	mipi_dsi_dcs_write_seq_multi(&amp;dsi_ctx, 0x5f, 0x00);
+++	mipi_dsi_dcs_write_seq_multi(&amp;dsi_ctx, 0x1b, 0x1b);
+++	mipi_dsi_dcs_write_seq_multi(&amp;dsi_ctx, 0x1c, 0xf7);
+++	mipi_dsi_dcs_write_seq_multi(&amp;dsi_ctx, 0x66, 0x01);
+++	mipi_dsi_dcs_write_seq_multi(&amp;dsi_ctx, 0xff, 0x05);
+++	mipi_dsi_dcs_write_seq_multi(&amp;dsi_ctx, 0xfb, 0x01);
+++	mipi_dsi_dcs_write_seq_multi(&amp;dsi_ctx, 0xa6, 0x04);
+++	mipi_dsi_dcs_write_seq_multi(&amp;dsi_ctx, 0xff, 0xff);
+++	mipi_dsi_dcs_write_seq_multi(&amp;dsi_ctx, 0xfb, 0x01);
+++	mipi_dsi_dcs_write_seq_multi(&amp;dsi_ctx, 0x4f, 0x03);
+++	mipi_dsi_dcs_write_seq_multi(&amp;dsi_ctx, 0xff, 0x05);
+++	mipi_dsi_dcs_write_seq_multi(&amp;dsi_ctx, 0xfb, 0x01);
+++	mipi_dsi_dcs_write_seq_multi(&amp;dsi_ctx, 0x86, 0x1b);
+++	mipi_dsi_dcs_write_seq_multi(&amp;dsi_ctx, 0x87, 0x39);
+++	mipi_dsi_dcs_write_seq_multi(&amp;dsi_ctx, 0x88, 0x1b);
+++	mipi_dsi_dcs_write_seq_multi(&amp;dsi_ctx, 0x89, 0x39);
+++	mipi_dsi_dcs_write_seq_multi(&amp;dsi_ctx, 0x8c, 0x01);
+++	mipi_dsi_dcs_write_seq_multi(&amp;dsi_ctx, 0xb5, 0x20);
+++	mipi_dsi_dcs_write_seq_multi(&amp;dsi_ctx, 0xff, 0x00);
+++	mipi_dsi_dcs_write_seq_multi(&amp;dsi_ctx, 0xfb, 0x01);
+++	mipi_dsi_dcs_write_seq_multi(&amp;dsi_ctx, 0x51, 0xcc);
+++	mipi_dsi_dcs_write_seq_multi(&amp;dsi_ctx, 0x5e, 0x00);
+++	mipi_dsi_dcs_write_seq_multi(&amp;dsi_ctx, 0x53, 0x2c);
+++	mipi_dsi_dcs_write_seq_multi(&amp;dsi_ctx, 0x55, 0x01);
+++	mipi_dsi_dcs_write_seq_multi(&amp;dsi_ctx, 0x34, 0x00);
+++	mipi_dsi_dcs_write_seq_multi(&amp;dsi_ctx, 0xd3, 0x06);
+++	mipi_dsi_dcs_write_seq_multi(&amp;dsi_ctx, 0xd4, 0x04);
+++
+++	mipi_dsi_dcs_exit_sleep_mode_multi(&amp;dsi_ctx);
+++	mipi_dsi_msleep(&amp;dsi_ctx, 120);
+++
+++	mipi_dsi_dcs_write_seq_multi(&amp;dsi_ctx, 0xff, 0x01);
+++	mipi_dsi_dcs_write_seq_multi(&amp;dsi_ctx, 0xfb, 0x01);
+++	mipi_dsi_dcs_write_seq_multi(&amp;dsi_ctx, 0x0e, 0xb0);
+++	mipi_dsi_dcs_write_seq_multi(&amp;dsi_ctx, 0x0f, 0xa9);
+++	mipi_dsi_dcs_write_seq_multi(&amp;dsi_ctx, 0xff, 0x00);
+++	mipi_dsi_dcs_write_seq_multi(&amp;dsi_ctx, 0xfb, 0x01);
+++
+++	mipi_dsi_dcs_set_display_on_multi(&amp;dsi_ctx);
+++	mipi_dsi_usleep_range(&amp;dsi_ctx, 10000, 11000);
+++
+++	return dsi_ctx.accum_err;
+++}
+++
+++static int boe_520_v0_off(struct boe_520_v0 *ctx)
+++{
+++	struct mipi_dsi_device *dsi = ctx-&gt;dsi;
+++	struct mipi_dsi_multi_context dsi_ctx = { .dsi = dsi };
+++
+++	mipi_dsi_dcs_set_display_off_multi(&amp;dsi_ctx);
+++	mipi_dsi_msleep(&amp;dsi_ctx, 35);
+++
+++	mipi_dsi_dcs_enter_sleep_mode_multi(&amp;dsi_ctx);
+++	mipi_dsi_msleep(&amp;dsi_ctx, 120);
+++
+++	return dsi_ctx.accum_err;
+++}
+++
+++static int boe_520_v0_prepare(struct drm_panel *panel)
+++{
+++	struct boe_520_v0 *ctx = to_boe_520_v0(panel);
+++	struct device *dev = &amp;ctx-&gt;dsi-&gt;dev;
+++	int ret;
+++
+++	ret = regulator_bulk_enable(ARRAY_SIZE(ctx-&gt;supplies), ctx-&gt;supplies);
+++	if (ret &lt; 0) {
+++		dev_err(dev, "Failed to enable regulators: %d\n", ret);
+++		return ret;
+++	}
+++
+++	boe_520_v0_reset(ctx);
+++
+++	ret = boe_520_v0_on(ctx);
+++	if (ret &lt; 0) {
+++		dev_err(dev, "Failed to initialize panel: %d\n", ret);
+++		gpiod_set_value_cansleep(ctx-&gt;reset_gpio, 1);
+++		regulator_bulk_disable(ARRAY_SIZE(ctx-&gt;supplies), ctx-&gt;supplies);
+++		return ret;
+++	}
+++
+++	return 0;
+++}
+++
+++static int boe_520_v0_unprepare(struct drm_panel *panel)
+++{
+++	struct boe_520_v0 *ctx = to_boe_520_v0(panel);
+++	struct device *dev = &amp;ctx-&gt;dsi-&gt;dev;
+++	int ret;
+++
+++	ret = boe_520_v0_off(ctx);
+++	if (ret &lt; 0)
+++		dev_err(dev, "Failed to un-initialize panel: %d\n", ret);
+++
+++	gpiod_set_value_cansleep(ctx-&gt;reset_gpio, 1);
+++	regulator_bulk_disable(ARRAY_SIZE(ctx-&gt;supplies), ctx-&gt;supplies);
+++
+++	return 0;
+++}
+++
+++static const struct drm_display_mode boe_520_v0_mode = {
+++	.clock = (1080 + 72 + 4 + 16) * (1920 + 4 + 2 + 4) * 60 / 1000,
+++	.hdisplay = 1080,
+++	.hsync_start = 1080 + 72,
+++	.hsync_end = 1080 + 72 + 4,
+++	.htotal = 1080 + 72 + 4 + 16,
+++	.vdisplay = 1920,
+++	.vsync_start = 1920 + 4,
+++	.vsync_end = 1920 + 4 + 2,
+++	.vtotal = 1920 + 4 + 2 + 4,
+++	.width_mm = 68,
+++	.height_mm = 121,
+++	.type = DRM_MODE_TYPE_DRIVER,
+++};
+++
+++static int boe_520_v0_get_modes(struct drm_panel *panel,
+++				struct drm_connector *connector)
+++{
+++	return drm_connector_helper_get_modes_fixed(connector, &amp;boe_520_v0_mode);
+++}
+++
+++static const struct drm_panel_funcs boe_520_v0_panel_funcs = {
+++	.prepare = boe_520_v0_prepare,
+++	.unprepare = boe_520_v0_unprepare,
+++	.get_modes = boe_520_v0_get_modes,
+++};
+++
+++static int boe_520_v0_probe(struct mipi_dsi_device *dsi)
+++{
+++	struct device *dev = &amp;dsi-&gt;dev;
+++	struct boe_520_v0 *ctx;
+++	int ret;
+++
+++	ctx = devm_drm_panel_alloc(dev, struct boe_520_v0, panel,
+++				   &amp;boe_520_v0_panel_funcs,
+++				   DRM_MODE_CONNECTOR_DSI);
+++	if (IS_ERR(ctx))
+++		return PTR_ERR(ctx);
+++
+++	ctx-&gt;supplies[0].supply = "vsn";
+++	ctx-&gt;supplies[1].supply = "vsp";
+++	ret = devm_regulator_bulk_get(dev, ARRAY_SIZE(ctx-&gt;supplies),
+++				      ctx-&gt;supplies);
+++	if (ret &lt; 0)
+++		return dev_err_probe(dev, ret, "Failed to get regulators\n");
+++
+++	ctx-&gt;reset_gpio = devm_gpiod_get(dev, "reset", GPIOD_OUT_HIGH);
+++	if (IS_ERR(ctx-&gt;reset_gpio))
+++		return dev_err_probe(dev, PTR_ERR(ctx-&gt;reset_gpio),
+++				     "Failed to get reset-gpios\n");
+++
+++	ctx-&gt;dsi = dsi;
+++	mipi_dsi_set_drvdata(dsi, ctx);
+++
+++	dsi-&gt;lanes = 4;
+++	dsi-&gt;format = MIPI_DSI_FMT_RGB888;
+++	dsi-&gt;mode_flags = MIPI_DSI_MODE_VIDEO | MIPI_DSI_MODE_VIDEO_BURST |
+++			  MIPI_DSI_CLOCK_NON_CONTINUOUS | MIPI_DSI_MODE_LPM;
+++
+++	ctx-&gt;panel.prepare_prev_first = true;
+++
+++	ret = drm_panel_of_backlight(&amp;ctx-&gt;panel);
+++	if (ret)
+++		return dev_err_probe(dev, ret, "Failed to get backlight\n");
+++
+++	drm_panel_add(&amp;ctx-&gt;panel);
+++
+++	ret = mipi_dsi_attach(dsi);
+++	if (ret &lt; 0) {
+++		drm_panel_remove(&amp;ctx-&gt;panel);
+++		return dev_err_probe(dev, ret, "Failed to attach to DSI host\n");
+++	}
+++
+++	return 0;
+++}
+++
+++static void boe_520_v0_remove(struct mipi_dsi_device *dsi)
+++{
+++	struct boe_520_v0 *ctx = mipi_dsi_get_drvdata(dsi);
+++	int ret;
+++
+++	ret = mipi_dsi_detach(dsi);
+++	if (ret &lt; 0)
+++		dev_err(&amp;dsi-&gt;dev, "Failed to detach from DSI host: %d\n", ret);
+++
+++	drm_panel_remove(&amp;ctx-&gt;panel);
+++}
+++
+++static const struct of_device_id boe_520_v0_of_match[] = {
+++	{ .compatible = "boe,bs052fhm-a00-6c01" },
+++	{ /* sentinel */ }
+++};
+++MODULE_DEVICE_TABLE(of, boe_520_v0_of_match);
+++
+++static struct mipi_dsi_driver boe_520_v0_driver = {
+++	.probe = boe_520_v0_probe,
+++	.remove = boe_520_v0_remove,
+++	.driver = {
+++		.name = "panel-boe-bs052fhm-a00-6c01",
+++		.of_match_table = boe_520_v0_of_match,
+++	},
+++};
+++module_mipi_dsi_driver(boe_520_v0_driver);
+++
+++MODULE_AUTHOR("Antigravity / Google DeepMind");
+++MODULE_DESCRIPTION("DRM driver for BOE BS052FHM-A00-6C01 1080p panel (Moto G5 Plus)");
+++MODULE_LICENSE("GPL");
++diff --git a/drivers/gpu/drm/panel/panel-tianma-tl052vdxp02.c b/drivers/gpu/drm/panel/panel-tianma-tl052vdxp02.c
++new file mode 100644
++index 000000000..b4c97ee98
++--- /dev/null
+++++ b/drivers/gpu/drm/panel/panel-tianma-tl052vdxp02.c
++@@ -0,0 +1,220 @@
+++// SPDX-License-Identifier: GPL-2.0-only
+++/*
+++ * Copyright (c) 2024 Tianma TL052VDXP02 MIPI-DSI Panel Driver
+++ * Generated from Motorola Moto G5 Plus vendor device tree.
+++ */
+++
+++#include &lt;linux/delay.h&gt;
+++#include &lt;linux/gpio/consumer.h&gt;
+++#include &lt;linux/module.h&gt;
+++#include &lt;linux/of.h&gt;
+++#include &lt;linux/regulator/consumer.h&gt;
+++
+++#include &lt;drm/drm_mipi_dsi.h&gt;
+++#include &lt;drm/drm_modes.h&gt;
+++#include &lt;drm/drm_panel.h&gt;
+++#include &lt;drm/drm_probe_helper.h&gt;
+++
+++struct tianma_520_v0 {
+++	struct drm_panel panel;
+++	struct mipi_dsi_device *dsi;
+++	struct regulator_bulk_data supplies[2];
+++	struct gpio_desc *reset_gpio;
+++};
+++
+++static inline struct tianma_520_v0 *to_tianma_520_v0(struct drm_panel *panel)
+++{
+++	return container_of(panel, struct tianma_520_v0, panel);
+++}
+++
+++static void tianma_520_v0_reset(struct tianma_520_v0 *ctx)
+++{
+++	gpiod_set_value_cansleep(ctx-&gt;reset_gpio, 0);
+++	usleep_range(1000, 2000);
+++	gpiod_set_value_cansleep(ctx-&gt;reset_gpio, 1);
+++	usleep_range(1000, 2000);
+++	gpiod_set_value_cansleep(ctx-&gt;reset_gpio, 0);
+++	usleep_range(5000, 6000);
+++}
+++
+++static int tianma_520_v0_on(struct tianma_520_v0 *ctx)
+++{
+++	struct mipi_dsi_device *dsi = ctx-&gt;dsi;
+++	struct mipi_dsi_multi_context dsi_ctx = { .dsi = dsi };
+++
+++	mipi_dsi_dcs_exit_sleep_mode_multi(&amp;dsi_ctx);
+++	mipi_dsi_msleep(&amp;dsi_ctx, 120);
+++
+++	mipi_dsi_dcs_write_seq_multi(&amp;dsi_ctx, 0x51, 0xcc);
+++	mipi_dsi_dcs_write_seq_multi(&amp;dsi_ctx, 0x5e, 0x00);
+++	mipi_dsi_dcs_write_seq_multi(&amp;dsi_ctx, 0x53, 0x2c);
+++	mipi_dsi_dcs_write_seq_multi(&amp;dsi_ctx, 0x55, 0x01);
+++
+++	mipi_dsi_dcs_set_display_on_multi(&amp;dsi_ctx);
+++	mipi_dsi_usleep_range(&amp;dsi_ctx, 10000, 11000);
+++
+++	return dsi_ctx.accum_err;
+++}
+++
+++static int tianma_520_v0_off(struct tianma_520_v0 *ctx)
+++{
+++	struct mipi_dsi_device *dsi = ctx-&gt;dsi;
+++	struct mipi_dsi_multi_context dsi_ctx = { .dsi = dsi };
+++
+++	mipi_dsi_dcs_set_display_off_multi(&amp;dsi_ctx);
+++	mipi_dsi_msleep(&amp;dsi_ctx, 35);
+++
+++	mipi_dsi_dcs_enter_sleep_mode_multi(&amp;dsi_ctx);
+++	mipi_dsi_msleep(&amp;dsi_ctx, 120);
+++
+++	return dsi_ctx.accum_err;
+++}
+++
+++static int tianma_520_v0_prepare(struct drm_panel *panel)
+++{
+++	struct tianma_520_v0 *ctx = to_tianma_520_v0(panel);
+++	struct device *dev = &amp;ctx-&gt;dsi-&gt;dev;
+++	int ret;
+++
+++	ret = regulator_bulk_enable(ARRAY_SIZE(ctx-&gt;supplies), ctx-&gt;supplies);
+++	if (ret &lt; 0) {
+++		dev_err(dev, "Failed to enable regulators: %d\n", ret);
+++		return ret;
+++	}
+++
+++	tianma_520_v0_reset(ctx);
+++
+++	ret = tianma_520_v0_on(ctx);
+++	if (ret &lt; 0) {
+++		dev_err(dev, "Failed to initialize panel: %d\n", ret);
+++		gpiod_set_value_cansleep(ctx-&gt;reset_gpio, 1);
+++		regulator_bulk_disable(ARRAY_SIZE(ctx-&gt;supplies), ctx-&gt;supplies);
+++		return ret;
+++	}
+++
+++	return 0;
+++}
+++
+++static int tianma_520_v0_unprepare(struct drm_panel *panel)
+++{
+++	struct tianma_520_v0 *ctx = to_tianma_520_v0(panel);
+++	struct device *dev = &amp;ctx-&gt;dsi-&gt;dev;
+++	int ret;
+++
+++	ret = tianma_520_v0_off(ctx);
+++	if (ret &lt; 0)
+++		dev_err(dev, "Failed to un-initialize panel: %d\n", ret);
+++
+++	gpiod_set_value_cansleep(ctx-&gt;reset_gpio, 1);
+++	regulator_bulk_disable(ARRAY_SIZE(ctx-&gt;supplies), ctx-&gt;supplies);
+++
+++	return 0;
+++}
+++
+++static const struct drm_display_mode tianma_520_v0_mode = {
+++	.clock = (1080 + 32 + 20 + 32) * (1920 + 14 + 2 + 7) * 60 / 1000,
+++	.hdisplay = 1080,
+++	.hsync_start = 1080 + 32,
+++	.hsync_end = 1080 + 32 + 20,
+++	.htotal = 1080 + 32 + 20 + 32,
+++	.vdisplay = 1920,
+++	.vsync_start = 1920 + 14,
+++	.vsync_end = 1920 + 14 + 2,
+++	.vtotal = 1920 + 14 + 2 + 7,
+++	.width_mm = 68,
+++	.height_mm = 121,
+++	.type = DRM_MODE_TYPE_DRIVER,
+++};
+++
+++static int tianma_520_v0_get_modes(struct drm_panel *panel,
+++				   struct drm_connector *connector)
+++{
+++	return drm_connector_helper_get_modes_fixed(connector, &amp;tianma_520_v0_mode);
+++}
+++
+++static const struct drm_panel_funcs tianma_520_v0_panel_funcs = {
+++	.prepare = tianma_520_v0_prepare,
+++	.unprepare = tianma_520_v0_unprepare,
+++	.get_modes = tianma_520_v0_get_modes,
+++};
+++
+++static int tianma_520_v0_probe(struct mipi_dsi_device *dsi)
+++{
+++	struct device *dev = &amp;dsi-&gt;dev;
+++	struct tianma_520_v0 *ctx;
+++	int ret;
+++
+++	ctx = devm_drm_panel_alloc(dev, struct tianma_520_v0, panel,
+++				   &amp;tianma_520_v0_panel_funcs,
+++				   DRM_MODE_CONNECTOR_DSI);
+++	if (IS_ERR(ctx))
+++		return PTR_ERR(ctx);
+++
+++	ctx-&gt;supplies[0].supply = "vsn";
+++	ctx-&gt;supplies[1].supply = "vsp";
+++	ret = devm_regulator_bulk_get(dev, ARRAY_SIZE(ctx-&gt;supplies),
+++				      ctx-&gt;supplies);
+++	if (ret &lt; 0)
+++		return dev_err_probe(dev, ret, "Failed to get regulators\n");
+++
+++	ctx-&gt;reset_gpio = devm_gpiod_get(dev, "reset", GPIOD_OUT_HIGH);
+++	if (IS_ERR(ctx-&gt;reset_gpio))
+++		return dev_err_probe(dev, PTR_ERR(ctx-&gt;reset_gpio),
+++				     "Failed to get reset-gpios\n");
+++
+++	ctx-&gt;dsi = dsi;
+++	mipi_dsi_set_drvdata(dsi, ctx);
+++
+++	dsi-&gt;lanes = 4;
+++	dsi-&gt;format = MIPI_DSI_FMT_RGB888;
+++	dsi-&gt;mode_flags = MIPI_DSI_MODE_VIDEO | MIPI_DSI_MODE_VIDEO_BURST |
+++			  MIPI_DSI_CLOCK_NON_CONTINUOUS | MIPI_DSI_MODE_LPM;
+++
+++	ctx-&gt;panel.prepare_prev_first = true;
+++
+++	ret = drm_panel_of_backlight(&amp;ctx-&gt;panel);
+++	if (ret)
+++		return dev_err_probe(dev, ret, "Failed to get backlight\n");
+++
+++	drm_panel_add(&amp;ctx-&gt;panel);
+++
+++	ret = mipi_dsi_attach(dsi);
+++	if (ret &lt; 0) {
+++		drm_panel_remove(&amp;ctx-&gt;panel);
+++		return dev_err_probe(dev, ret, "Failed to attach to DSI host\n");
+++	}
+++
+++	return 0;
+++}
+++
+++static void tianma_520_v0_remove(struct mipi_dsi_device *dsi)
+++{
+++	struct tianma_520_v0 *ctx = mipi_dsi_get_drvdata(dsi);
+++	int ret;
+++
+++	ret = mipi_dsi_detach(dsi);
+++	if (ret &lt; 0)
+++		dev_err(&amp;dsi-&gt;dev, "Failed to detach from DSI host: %d\n", ret);
+++
+++	drm_panel_remove(&amp;ctx-&gt;panel);
+++}
+++
+++static const struct of_device_id tianma_520_v0_of_match[] = {
+++	{ .compatible = "tianma,tl052vdxp02" },
+++	{ /* sentinel */ }
+++};
+++MODULE_DEVICE_TABLE(of, tianma_520_v0_of_match);
+++
+++static struct mipi_dsi_driver tianma_520_v0_driver = {
+++	.probe = tianma_520_v0_probe,
+++	.remove = tianma_520_v0_remove,
+++	.driver = {
+++		.name = "panel-tianma-tl052vdxp02",
+++		.of_match_table = tianma_520_v0_of_match,
+++	},
+++};
+++module_mipi_dsi_driver(tianma_520_v0_driver);
+++
+++MODULE_AUTHOR("Antigravity / Google DeepMind");
+++MODULE_DESCRIPTION("DRM driver for Tianma TL052VDXP02 1080p panel (Moto G5 Plus)");
+++MODULE_LICENSE("GPL");
+diff --git a/pkg/sanders/README.md b/pkg/sanders/README.md
+new file mode 100644
+index 0000000..b6710b1
+--- /dev/null
++++ b/pkg/sanders/README.md
+@@ -0,0 +1,63 @@
++# Sanders
++
++Moto G5s Plus (XT1802, sanders). The kernel is msm8953-mainline 7.3
++(`barni2000/7.3/develop`) plus `patches/linux-sanders-*.patch`; see the
++top-level Makefile (`make sanders`). `linux/`, `ipa/` and `caf/` here are
++the old 7.2 tree, the old IPA driver and the Qualcomm reference, kept
++for history only.
++
++Do not fastboot-flash `boot`, `recovery`, or `userdata`. Those first two
++hold lk2nd. Copy `Image.gz`, the DTB, and modules over SSH or serial onto
++`/boot` and `/lib/modules`. Write to a temporary name, then `mv`.
++
++## Display
++
++- Command line has `msm.modeset=0 clk_ignore_unused`, so Linux keeps the
++  bootloader's picture (kernel DSI modeset draws vertical stripes).
++- `&amp;lab` and `&amp;ibb` are `regulator-always-on`. Nothing claims the ±5.5 V
++  panel bias with modeset off, and the unused-regulator cleanup turned it
++  off about 30 seconds after boot.
++- WLED is enabled (`default-brightness 512`), so the backlight stays on
++  and `/sys/class/backlight` exists.
++- The Tianma and BOE panel drivers are patch 0003.
++
++## Battery
++
++On 7.3 the in-tree `pmi8994_fg` and `qcom-smbchg` drivers report the
++battery (`/sys/class/power_supply/qcom-battery`) and charger
++(`qcom-smbchg-usb`). `panel-status` picks supplies by type. The old
++`qcom-pmi8996-battery.c` is only for the 7.2 tree
++(`patches/sanders-7.2/`).
++
++## Userspace
++
++`make sanders-root` installs these onto the root image:
++
++- `init` is PID 1. It brings up the USB gadget (ECM before ACM, usb0
++  `10.42.0.2/24`), Dropbear, and the Wi-Fi modules. It does not start
++  the modem. The foreground process is `panel-status`. Do not kill it.
++- `panel-status` redraws `/dev/tty0` every 5 seconds: kernel, battery,
++  temperatures, Wi-Fi, modem, network, APN, signal, IPv6, rate, USB.
++  The network lines come from `/run/modem.status`.
++- `modem-start` mounts fsg and persist, loads `rmtfs_mem`, `rmnet`,
++  `ipa2-lite` and `qcom_q6v5_mss`, starts `tqftpserv` and `rmtfs`, then
++  starts remoteproc `4080000`.
++- `ipa-session` brings mobile data up: `modem-start`, `rmnet_ipa0` up,
++  `qmi-online`, then `qmi-wds6` (QMAP) for the IPv6 call on `rmnet0`.
++  It refreshes `/run/modem.status` every 15 s while `rmnet0` exists.
++- `/src/qmi-online.c`, `/src/qmi-wds6.c` and `/src/ifaddr.c` are built
++  with `tcc` by `ipa-session` the first time.
++
++`qmi-online` opens the USIM and puts the modem online. `qmi-online panel`
++only reads: carrier, radio, registration and LTE signal.
++`qmi-wds6` is the IPv6-only WDS client for APN `zap.vivo.com.br`. Its DPM
++Open Port sends only the hardware data port, as ModemManager does; the
++stock netmgr form (`QMI_DPM_FULL=1`) makes the modem drop uplink.
++`ifaddr IFACE 4|6` prints an address: toybox `ip` fails with "Invalid
++link" on every listing once an rmnet link exists.
++
++## Debugging
++
++`peek.c`/`poke.c` read and write `/dev/mem`; `ipa-regdump.sh` dumps IPA
++registers; `qmap-send.c` sends one raw QMAP frame; `lineage-capture.sh`
++captures IPA state from LineageOS over adb.
+diff --git a/pkg/sanders/ifaddr.c b/pkg/sanders/ifaddr.c
+new file mode 100644
+index 0000000..6b284ee
+--- /dev/null
++++ b/pkg/sanders/ifaddr.c
+@@ -0,0 +1,76 @@
++/* Print an interface's first address as addr/prefix.
++ *
++ *   tcc -B/lib/tcc -o /bin/ifaddr ifaddr.c
++ *   ifaddr wlan0 4     -&gt; 192.168.1.20/24
++ *   ifaddr rmnet0 6    -&gt; 2804:18:...:a6a5/64   (link-local skipped)
++ *
++ * toybox ip fails with "Invalid link" on every listing once an rmnet
++ * link exists (it rejects the raw-IP link type), so panel-status uses
++ * this instead. getifaddrs() does not care about the link type.
++ */
++#include &lt;arpa/inet.h&gt;
++#include &lt;ifaddrs.h&gt;
++#include &lt;netinet/in.h&gt;
++#include &lt;stdio.h&gt;
++#include &lt;stdlib.h&gt;
++#include &lt;string.h&gt;
++#include &lt;sys/socket.h&gt;
++
++static int prefix_len(const unsigned char *m, int n)
++{
++	int i, bits = 0;
++
++	for (i = 0; i &lt; n; i++) {
++		unsigned char b = m[i];
++		while (b &amp; 0x80) {
++			bits++;
++			b &lt;&lt;= 1;
++		}
++		if (m[i] != 0xff)
++			break;
++	}
++	return bits;
++}
++
++int main(int argc, char **argv)
++{
++	struct ifaddrs *ifa, *a;
++	int fam;
++	char buf[INET6_ADDRSTRLEN];
++	int rc = 1;
++
++	if (argc != 3 || (strcmp(argv[2], "4") &amp;&amp; strcmp(argv[2], "6"))) {
++		fprintf(stderr, "usage: ifaddr IFACE 4|6\n");
++		return 2;
++	}
++	fam = argv[2][0] == '4' ? AF_INET : AF_INET6;
++	if (getifaddrs(&amp;ifa) &lt; 0) {
++		perror("getifaddrs");
++		return 1;
++	}
++	for (a = ifa; a; a = a-&gt;ifa_next) {
++		if (!a-&gt;ifa_addr || a-&gt;ifa_addr-&gt;sa_family != fam)
++			continue;
++		if (strcmp(a-&gt;ifa_name, argv[1]))
++			continue;
++		if (fam == AF_INET) {
++			struct sockaddr_in *s = (struct sockaddr_in *)a-&gt;ifa_addr;
++			struct sockaddr_in *m = (struct sockaddr_in *)a-&gt;ifa_netmask;
++			inet_ntop(AF_INET, &amp;s-&gt;sin_addr, buf, sizeof(buf));
++			printf("%s/%d\n", buf,
++			       m ? prefix_len((unsigned char *)&amp;m-&gt;sin_addr, 4) : 32);
++		} else {
++			struct sockaddr_in6 *s = (struct sockaddr_in6 *)a-&gt;ifa_addr;
++			struct sockaddr_in6 *m = (struct sockaddr_in6 *)a-&gt;ifa_netmask;
++			if (IN6_IS_ADDR_LINKLOCAL(&amp;s-&gt;sin6_addr))
++				continue;
++			inet_ntop(AF_INET6, &amp;s-&gt;sin6_addr, buf, sizeof(buf));
++			printf("%s/%d\n", buf,
++			       m ? prefix_len((unsigned char *)&amp;m-&gt;sin6_addr, 16) : 128);
++		}
++		rc = 0;
++		break;
++	}
++	freeifaddrs(ifa);
++	return rc;
++}
+diff --git a/pkg/sanders/init b/pkg/sanders/init
+new file mode 100755
+index 0000000..59af529
+--- /dev/null
++++ b/pkg/sanders/init
+@@ -0,0 +1,144 @@
++#!/bin/sh
++# Sanders PID 1, same shape as lin0: stay init, no systemd, no switch_root.
++# The kernel has already mounted userdata (mmcblk0p54). This script brings
++# up the USB gadget and Dropbear, then sits on getty.
++
++export PATH=/bin
++
++# toybox poweroff/reboot/halt signal init. getty must not be PID 1.
++trap 'sync; poweroff -f' USR2
++trap 'sync; reboot -f' TERM
++trap 'sync; halt -f' USR1
++
++mount -o remount,rw / 2&gt;/dev/null || true
++mount -t proc proc /proc
++mount -t sysfs sysfs /sys
++mount -t tmpfs tmpfs /run
++mount -t tmpfs tmpfs /var/run
++mount -t tmpfs tmpfs /tmp
++mount -t devtmpfs -o mode=1777 devtmpfs /dev
++mkdir -p /dev/pts /dev/shm /sys/kernel/config /boot /var/log
++mount -t devpts devpts -o gid=5,mode=0620 /dev/pts
++mount -t tmpfs tmpfs /dev/shm
++chmod 1777 /dev/shm /tmp
++mount -t configfs none /sys/kernel/config
++
++# cache (mmcblk0p52) is the ext2 disk lk2nd boots from. There is no
++# vfat /dev/mmcblk0p1 on this phone.
++mount -t ext2 -o rw,noatime /dev/mmcblk0p52 /boot || true
++
++[ -s /etc/hostname ] &amp;&amp; hostname -F /etc/hostname
++
++echo "sanders init: usb gadget" &gt; /dev/kmsg
++
++G=/sys/kernel/config/usb_gadget/g1
++UDC=""
++i=0
++while [ "$i" -lt 20 ]; do
++	UDC=$(ls /sys/class/udc 2&gt;/dev/null | head -n 1)
++	[ -n "$UDC" ] &amp;&amp; break
++	i=$((i + 1))
++	sleep 1
++done
++
++if [ -n "$UDC" ]; then
++	mkdir -p "$G/strings/0x409" "$G/configs/c.1/strings/0x409" \
++		"$G/functions/ecm.usb0" "$G/functions/acm.usb0"
++	echo 0x1d6b &gt; "$G/idVendor"
++	echo 0x0104 &gt; "$G/idProduct"
++	echo 0x0100 &gt; "$G/bcdDevice"
++	echo 0x0200 &gt; "$G/bcdUSB"
++	echo lk2nd &gt; "$G/strings/0x409/manufacturer"
++	echo sanders-proofoflife &gt; "$G/strings/0x409/product"
++	echo 0001 &gt; "$G/strings/0x409/serialnumber"
++	echo CDC &gt; "$G/configs/c.1/strings/0x409/configuration"
++	echo 250 &gt; "$G/configs/c.1/MaxPower"
++	# ECM before ACM. The other order leaves ethernet transmit stuck.
++	echo 02:11:22:33:44:55 &gt; "$G/functions/ecm.usb0/host_addr"
++	echo 02:55:44:33:22:11 &gt; "$G/functions/ecm.usb0/dev_addr"
++	ln -s "$G/functions/ecm.usb0" "$G/configs/c.1/"
++	ln -s "$G/functions/acm.usb0" "$G/configs/c.1/"
++	echo "$UDC" &gt; "$G/UDC" || echo "sanders init: UDC bind failed" &gt; /dev/kmsg
++fi
++
++i=0
++while [ "$i" -lt 10 ]; do
++	[ -d /sys/class/net/usb0 ] &amp;&amp; [ -c /dev/ttyGS0 ] &amp;&amp; break
++	i=$((i + 1))
++	sleep 1
++done
++
++if [ -d /sys/class/net/usb0 ]; then
++	ip link set usb0 up
++	ip addr add 10.42.0.2/24 dev usb0 &amp;&amp; \
++		echo "sanders init: usb0 10.42.0.2/24" &gt; /dev/kmsg
++else
++	echo "sanders init: usb0 did not appear" &gt; /dev/kmsg
++fi
++
++if [ -x /bin/dropbear ]; then
++	dropbear -E -F -R -p 22 &gt;&gt;/var/log/dropbear.log 2&gt;&amp;1 &amp;
++fi
++
++# Wi-Fi and the modem request firmware at probe. As modules, that happens
++# here, after the root filesystem is mounted. The kos ride on the cache
++# partition until they have been copied onto the root disk.
++rel=$(uname -r)
++if [ ! -e "/lib/modules/$rel/kernel/drivers/remoteproc/qcom_wcnss_pil.ko" ] \
++	&amp;&amp; [ -d "/boot/modules/$rel" ]; then
++	mkdir -p /lib/modules
++	cp -R "/boot/modules/$rel" /lib/modules/ \
++		|| echo "sanders init: module copy failed" &gt;/dev/kmsg
++fi
++# This toybox has a modprobe symlink but not the applet. loadmod is a
++# static finit_module helper carried on the cache partition.
++if [ ! -x /bin/loadmod ] &amp;&amp; [ -f /boot/loadmod ]; then
++	cp /boot/loadmod /bin/loadmod &amp;&amp; chmod 755 /bin/loadmod
++fi
++base=/lib/modules/$rel/kernel
++for ko in \
++	$base/drivers/remoteproc/qcom_wcnss_pil.ko \
++	$base/drivers/net/wireless/ath/wcn36xx/wcn36xx.ko
++do
++	name=${ko##*/}
++	if [ -x /bin/loadmod ] &amp;&amp; /bin/loadmod "$ko" 2&gt;&gt;/var/log/modules.log; then
++		echo "sanders init: loaded $name" &gt;/dev/kmsg
++	else
++		echo "sanders init: $name failed" &gt;/dev/kmsg
++	fi
++done
++
++# Probe records default-brightness but does not write it. The chip
++# stays at the bootloader's 4095 until this store.
++echo 512 &gt; /sys/class/backlight/backlight/brightness
++echo 0 &gt; /sys/class/graphics/fb0/blank
++if [ -x /bin/sanders-status ]; then
++	/bin/sanders-status &gt;/var/log/status.log 2&gt;&amp;1 &lt;/dev/null &amp;
++fi
++
++dmesg -n 1
++
++(
++	while true; do
++		if [ -c /dev/ttyGS0 ]; then
++			getty 115200 ttyGS0 vt220
++		else
++			sleep 2
++		fi
++	done
++) &amp;
++
++# The modem is started from the shell, not here. Loading IPA during
++# boot has wedged the machine.
++
++# Serve the restored home. Plain on 2000, TLS on 443.
++if [ -x /home/lebenswelt/.local/bin/servrian ]; then
++	PORT=2000 /home/lebenswelt/.local/bin/servrian -r /home/lebenswelt/ \
++		&gt;/var/log/servrian-2000.log 2&gt;&amp;1 &amp;
++	PORT=443 /home/lebenswelt/.local/bin/servrian -r /home/lebenswelt/ \
++		-c /etc/letsencrypt/live/terminal.pink/fullchain.pem \
++		-k /etc/letsencrypt/live/terminal.pink/privkey.pem \
++		&gt;/var/log/servrian-443.log 2&gt;&amp;1 &amp;
++fi
++
++/bin/panel-status
+diff --git a/pkg/sanders/ipa-session b/pkg/sanders/ipa-session
+index 0448824..866af2b 100755
+--- a/pkg/sanders/ipa-session
++++ b/pkg/sanders/ipa-session
+@@ -2,6 +2,11 @@
+ # Bring up mobile data on sanders (kernel 7.3, ipa2-lite): start the modem,
+ # open rmnet_ipa0 once the IPA handshake is done, wait for WDS, put the
+ # modem online, then the IPv6 call on rmnet0 (qmi-wds6, QMAP).
++# A fresh root image ships the C tools as sources in /src.
++for t in qmi-online qmi-wds6 ifaddr; do
++	[ -x /bin/$t ] || [ ! -r /src/$t.c ] ||
++		tcc -B/lib/tcc -I/include -O2 -o /bin/$t /src/$t.c
++done
+ modem-start &gt;/dev/null 2&gt;&amp;1
+ for i in $(seq 1 30); do ip link set rmnet_ipa0 up 2&gt;/dev/null &amp;&amp; break; sleep 2; done
+ for i in $(seq 1 30); do qrtr-lookup | grep -q "Wireless Data Service" &amp;&amp; break; sleep 2; done
+@@ -10,3 +15,20 @@ rm -f /var/log/wds-stats.txt
+ qmi-online &gt;/dev/null 2&gt;&amp;1
+ QMI_AGG=5 qmi-wds6 &gt; /var/log/wds6.txt 2&gt;&amp;1
+ grep -E "start-network|address:" /var/log/wds6.txt
++
++# Keep /run/modem.status (read by panel-status) current while the call is up.
++apn=$(sed -n 's/^ipv6-only apn \([^ ]*\).*/\1/p' /var/log/wds6.txt)
++if ! { [ -r /run/modem-status.pid ] &amp;&amp; kill -0 "$(cat /run/modem-status.pid)" 2&gt;/dev/null; }; then
++	(
++		while :; do
++			if [ -d /sys/class/net/rmnet0 ]; then
++				{ echo "apn=${apn:--}"; qmi-online panel | grep =; } &gt; /run/modem.status.new 2&gt;/dev/null &amp;&amp;
++					mv /run/modem.status.new /run/modem.status
++			else
++				rm -f /run/modem.status
++			fi
++			sleep 15
++		done
++	) &lt;/dev/null &gt;/dev/null 2&gt;&amp;1 &amp;
++	echo $! &gt; /run/modem-status.pid
++fi
+diff --git a/pkg/sanders/lineage-capture.sh b/pkg/sanders/lineage-capture.sh
+new file mode 100644
+index 0000000..869b530
+--- /dev/null
++++ b/pkg/sanders/lineage-capture.sh
+@@ -0,0 +1,38 @@
++#!/bin/sh
++# Capture the working IPA v2.6L / data-call state from LineageOS on sanders.
++# Run on the host with the phone booted into LineageOS, mobile data ON,
++# and "Rooted debugging" enabled (adb root).
++# usage: sh lineage-capture.sh [outdir]
++set -u
++out=${1:-lineage-capture-$(date +%Y%m%d-%H%M%S)}
++mkdir -p "$out"
++
++adb root &gt;/dev/null 2&gt;&amp;1
++adb wait-for-device
++
++sh_() { adb shell "$@" 2&gt;&amp;1; }
++
++# Downstream IPA v2 debugfs (drivers/platform/msm/ipa/ipa_v2/ipa_debugfs.c).
++sh_ 'mount -t debugfs none /sys/kernel/debug 2&gt;/dev/null; ls /sys/kernel/debug/ipa' &gt; "$out/ipa-files.txt"
++for f in gen_reg ep_reg holb hdr proc_ctx ip4_rt ip6_rt ip4_flt ip6_flt \
++	stats wstats dbg_cnt msg rm_stats active_clients; do
++	sh_ "cat /sys/kernel/debug/ipa/$f" &gt; "$out/ipa-$f.txt"
++done
++
++# Interfaces and counters while the call is up.
++sh_ 'ip -s link; ip -6 addr; ip -6 route; cat /proc/net/dev' &gt; "$out/net.txt"
++sh_ 'getprop | grep -iE "data|netmgr|rmnet|ipa|radio"' &gt; "$out/props.txt"
++
++# Kernel and userspace logs for the data call.
++sh_ 'dmesg' &gt; "$out/dmesg.txt"
++adb logcat -b all -d &gt; "$out/logcat-all.txt" 2&gt;&amp;1
++grep -iE "netmgr|dsi_|qdp|dpm|wda|wds|qmi|rmnet|ipa|dataservice" \
++	"$out/logcat-all.txt" &gt; "$out/logcat-data.txt"
++
++# Ping while the endpoint registers are sampled, to see pipe 8 under load.
++sh_ 'ping6 -c 5 2001:4860:4860::8888' &gt; "$out/ping.txt"
++sh_ 'cat /sys/kernel/debug/ipa/ep_reg' &gt; "$out/ipa-ep_reg-after-ping.txt"
++sh_ 'cat /sys/kernel/debug/ipa/stats' &gt; "$out/ipa-stats-after-ping.txt"
++
++echo "saved in $out"
++ls -la "$out"
+diff --git a/pkg/sanders/modem-start b/pkg/sanders/modem-start
+new file mode 100755
+index 0000000..d0ba19f
+--- /dev/null
++++ b/pkg/sanders/modem-start
+@@ -0,0 +1,121 @@
++#!/bin/sh
++# Bring up the msm8953 modem. rmtfs and tqftpserv must be listening
++# before the remoteproc is started. Safe to run again: modules and
++# daemons that are already up are left alone.
++export PATH=/bin
++rel=$(uname -r)
++base=/lib/modules/$rel/kernel
++log=/var/log/modem-start.log
++
++say() {
++	echo "modem-start: $*" &gt;/dev/kmsg
++	echo "$*" &gt;&gt;"$log"
++}
++
++mkdir -p /mnt/fsg /mnt/persist /dev/disk/by-partlabel /var/lib/tqftpserv /var/log
++
++grep -q ' /mnt/fsg ' /proc/mounts || mount -o ro /dev/mmcblk0p29 /mnt/fsg \
++	|| say "fsg mount failed"
++grep -q ' /mnt/persist ' /proc/mounts || mount /dev/mmcblk0p30 /mnt/persist \
++	|| say "persist mount failed"
++
++ln -sfn /dev/mmcblk0p27 /dev/disk/by-partlabel/modemst1
++ln -sfn /dev/mmcblk0p28 /dev/disk/by-partlabel/modemst2
++ln -sfn /dev/mmcblk0p20 /dev/disk/by-partlabel/fsc
++ln -sfn /dev/mmcblk0p29 /dev/disk/by-partlabel/fsg
++
++if [ ! -f /var/lib/tqftpserv/shob.bin ]; then
++	cp -a /mnt/persist/rfs/msm/mpss/. /var/lib/tqftpserv/ \
++		|| say "persist copy failed"
++fi
++
++load() {
++	ko=$1
++	name=${ko##*/}
++	name=${name%.ko}
++	mod=$(echo "$name" | tr '-' '_')
++	if grep -q "^$mod " /proc/modules 2&gt;/dev/null; then
++		return 0
++	fi
++	if [ ! -f "$ko" ]; then
++		say "missing $ko"
++		return 1
++	fi
++	if insmod "$ko" 2&gt;&gt;"$log"; then
++		say "loaded $name"
++	else
++		say "insmod $name failed"
++		return 1
++	fi
++}
++
++load "$base/drivers/soc/qcom/rmtfs_mem.ko" || exit 1
++load "$base/drivers/net/ethernet/qualcomm/rmnet/rmnet.ko" || exit 1
++load "$base/drivers/net/ipa/ipa.ko" || exit 1
++load "$base/drivers/remoteproc/qcom_q6v5_mss.ko" || exit 1
++
++if ! ps | grep -v grep | grep -q tqftpserv; then
++	tqftpserv &gt;&gt;/var/log/tqftpserv.log 2&gt;&amp;1 &amp;
++fi
++if ! ps | grep -v grep | grep -q '[r]mtfs'; then
++	rmtfs -v -P &gt;&gt;/var/log/rmtfs.log 2&gt;&amp;1 &amp;
++fi
++
++i=0
++ok=0
++while [ "$i" -lt 20 ]; do
++	if qrtr-lookup 2&gt;/dev/null | grep -q ' 14 '; then
++		ok=1
++		break
++	fi
++	i=$((i + 1))
++	sleep 1
++done
++if [ "$ok" -ne 1 ]; then
++	say "rmtfs not registered"
++	exit 1
++fi
++
++modem=
++for d in /sys/class/remoteproc/remoteproc*; do
++	name=$(cat "$d/name" 2&gt;/dev/null || true)
++	case "$name" in
++	*4080000*) modem=$d ;;
++	esac
++done
++if [ -z "$modem" ]; then
++	say "no modem remoteproc"
++	exit 1
++fi
++# The handshake creates rmnet_ipa0 a couple of seconds after the
++# remoteproc reports running. It stays IFF_DOWN until something
++# opens it, which is what the status screen was showing.
++bring_ipa_up() {
++	i=0
++	while [ "$i" -lt 15 ]; do
++		if [ -d /sys/class/net/rmnet_ipa0 ]; then
++			if ip link set rmnet_ipa0 up; then
++				say "rmnet_ipa0 up"
++			else
++				say "rmnet_ipa0 up failed"
++			fi
++			return
++		fi
++		i=$((i + 1))
++		sleep 1
++	done
++	say "rmnet_ipa0 did not appear"
++}
++
++state=$(cat "$modem/state")
++if [ "$state" != running ]; then
++	if echo start &gt;"$modem/state"; then
++		say "state $(cat "$modem/state")"
++	else
++		say "start failed"
++		exit 1
++	fi
++else
++	say "already running"
++fi
++bring_ipa_up
+diff --git a/pkg/sanders/panel-status b/pkg/sanders/panel-status
+index 9293b8d..6360065 100755
+--- a/pkg/sanders/panel-status
++++ b/pkg/sanders/panel-status
+@@ -43,6 +43,19 @@ sample_cpu() {
+ 	PREV_TOTAL=$PREV_TOTAL_NOW
+ }
+ 
++# if_addr IFACE 4|6: first address as addr/prefix (IPv6 skips link-local).
++# toybox ip fails ("Invalid link") on any listing once an rmnet link
++# exists, so prefer the ifaddr helper (getifaddrs).
++if_addr() {
++	if command -v ifaddr &gt;/dev/null 2&gt;&amp;1; then
++		ifaddr "$1" "$2" 2&gt;/dev/null
++	elif [ "$2" = 6 ]; then
++		ip addr show "$1" 2&gt;/dev/null | awk '/inet6 / &amp;&amp; $2 !~ /^fe80/ { print $2; exit }'
++	else
++		ip addr show "$1" 2&gt;/dev/null | awk '/inet / { print $2; exit }'
++	fi
++}
++
+ draw() {
+ 	sample_cpu
+ 	set -- $(cut -d. -f1 /proc/uptime)
+@@ -92,7 +105,7 @@ draw() {
+ 
+ 	if [ -d /sys/class/net/wlan0 ]; then
+ 		wst=$(cat /sys/class/net/wlan0/operstate 2&gt;/dev/null)
+-		wip=$(ip addr show wlan0 2&gt;/dev/null | awk '/inet / { print $2; exit }')
++		wip=$(if_addr wlan0 4)
+ 		WIFI="wlan0 $wst"
+ 		[ -n "$wip" ] &amp;&amp; WIFI="$WIFI  $wip"
+ 	else
+@@ -111,14 +124,16 @@ draw() {
+ 		esac
+ 	done
+ 
+-	# Optional key=value file written when a data session is up:
+-	# apn= radio= reg= rssi= rsrp= rsrq=
++	# key=value file that ipa-session refreshes while a data session is up
++	# (qmi-online panel): apn= operator= radio= reg= rssi= rsrp= rsrq= snr=
+ 	APN=-
+ 	RADIO=-
+ 	REG=
+ 	RSSI=
+ 	RSRP=
+ 	RSRQ=
++	SNR=
++	OPER=
+ 	if [ -r /run/modem.status ]; then
+ 		while read -r line; do
+ 			case $line in
+@@ -128,23 +143,34 @@ draw() {
+ 			rssi=*) RSSI=${line#rssi=} ;;
+ 			rsrp=*) RSRP=${line#rsrp=} ;;
+ 			rsrq=*) RSRQ=${line#rsrq=} ;;
++			snr=*) SNR=${line#snr=} ;;
++			operator=*) OPER=${line#operator=} ;;
+ 			esac
+ 		done &lt; /run/modem.status
+ 	fi
+-	if [ -n "$REG" ]; then
+-		RADIO="$RADIO $REG"
+-	fi
++	# The modem sends only MCC-MNC when the network gives no name.
++	case $OPER in
++	724-06|724-10|724-11|724-23) OPER=Vivo ;;
++	724-02|724-03|724-04) OPER=TIM ;;
++	724-05) OPER=Claro ;;
++	724-16|724-24|724-31) OPER=Oi ;;
++	esac
++	[ -n "$OPER" ] &amp;&amp; RADIO="$OPER $RADIO"
++	[ -n "$REG" ] &amp;&amp; RADIO="$RADIO $REG"
+ 	SIG=-
+ 	if [ -n "$RSRP" ] || [ -n "$RSRQ" ] || [ -n "$RSSI" ]; then
+ 		SIG=
+ 		[ -n "$RSRP" ] &amp;&amp; SIG="$SIG rsrp $RSRP"
+ 		[ -n "$RSRQ" ] &amp;&amp; SIG="$SIG rsrq $RSRQ"
+ 		[ -n "$RSSI" ] &amp;&amp; SIG="$SIG rssi $RSSI"
++		[ -n "$SNR" ] &amp;&amp; SIG="$SIG snr $SNR"
+ 		SIG=${SIG# }
+ 	fi
+ 
+ 	MIF=
+-	for cand in /sys/class/net/rmnet_ipa* /sys/class/net/rmnet* /sys/class/net/wwan*; do
++	# The address lives on the rmnet mux link (rmnet0), not on the IPA
++	# device (rmnet_ipa0), so try the links first.
++	for cand in /sys/class/net/rmnet[0-9]* /sys/class/net/rmnet_data* /sys/class/net/wwan* /sys/class/net/rmnet_ipa*; do
+ 		[ -d "$cand" ] || continue
+ 		base=$(basename "$cand")
+ 		case $base in
+@@ -171,7 +197,7 @@ draw() {
+ 			;;
+ 		esac
+ 		MODEM="$MODEM $MIF $mst"
+-		IPV6=$(ip addr show "$MIF" 2&gt;/dev/null | awk '/inet6 / &amp;&amp; $2 !~ /^fe80/ { print $2; exit }')
++		IPV6=$(if_addr "$MIF" 6)
+ 		[ -n "$IPV6" ] || IPV6=-
+ 		rx=$(cat /sys/class/net/$MIF/statistics/rx_bytes 2&gt;/dev/null)
+ 		tx=$(cat /sys/class/net/$MIF/statistics/tx_bytes 2&gt;/dev/null)
+@@ -195,7 +221,7 @@ draw() {
+ 
+ 	if [ -d /sys/class/net/usb0 ]; then
+ 		uop=$(cat /sys/class/net/usb0/operstate 2&gt;/dev/null)
+-		uip=$(ip addr show usb0 2&gt;/dev/null | awk '/inet / { print $2; exit }')
++		uip=$(if_addr usb0 4)
+ 		USB="$uop"
+ 		[ -n "$uip" ] &amp;&amp; USB="$USB  $uip"
+ 	else
+@@ -233,6 +259,7 @@ LOGO
+ 		echo
+ 		printf '%-8s %s\n' wifi "$WIFI"
+ 		printf '%-8s %s\n' modem "$MODEM"
++		printf '%-8s %s\n' network "$RADIO"
+ 		printf '%-8s %s\n' apn "$APN"
+ 		printf '%-8s %s\n' signal "$SIG"
+ 		printf '%-8s %s\n' ipv6 "$IPV6"
+diff --git a/pkg/sanders/qmi-online.c b/pkg/sanders/qmi-online.c
+new file mode 100644
+index 0000000..a527d27
+--- /dev/null
++++ b/pkg/sanders/qmi-online.c
+@@ -0,0 +1,673 @@
++/* Open the USIM and put the modem online, then read the serving system.
++ *
++ *   tcc -B /lib/tcc -I/include -O2 -o /bin/qmi-online /src/qmi-online.c
++ *   /bin/qmi-online
++ *
++ * UIM 0x0038 Change Provisioning Session, sent to service 11:
++ *   TLV 0x01: session type 0 (primary GW), activate 1
++ *   TLV 0x10: slot, then the USIM AID with a length byte
++ * DMS 0x002e Set Operating Mode, sent to service 2:
++ *   TLV 0x01: mode 0 (online)
++ * NAS 0x0024 Get Serving System, sent to service 3, is only a read.
++ *
++ * "qmi-online panel" only reads: it prints key=value lines for the status
++ * screen (/run/modem.status): reg, radio, operator from Get Serving
++ * System, and rssi/rsrq/rsrp/snr from NAS 0x004f Get Signal Info.
++ */
++#include &lt;errno.h&gt;
++#include &lt;linux/qrtr.h&gt;
++#include &lt;stdint.h&gt;
++#include &lt;stdio.h&gt;
++#include &lt;string.h&gt;
++#include &lt;sys/socket.h&gt;
++#include &lt;sys/time.h&gt;
++#include &lt;unistd.h&gt;
++
++#define QMI_REQUEST  0
++#define QMI_RESPONSE 2
++
++struct qmi_hdr {
++	uint8_t type;
++	uint16_t txn;
++	uint16_t msg;
++	uint16_t len;
++} __attribute__((packed));
++
++static const uint8_t usim_aid[16] = {
++	0xa0, 0x00, 0x00, 0x00, 0x87, 0x10, 0x02, 0xff,
++	0xff, 0xf0, 0x01, 0x89, 0x00, 0x00, 0x01, 0xff
++};
++
++static uint32_t ld32(const void *p)
++{
++	uint32_t v;
++	memcpy(&amp;v, p, 4);
++	return v;
++}
++
++static uint16_t ru16(const uint8_t *p)
++{
++	return (uint16_t)(p[0] | (p[1] &lt;&lt; 8));
++}
++
++static uint32_t ru32(const uint8_t *p)
++{
++	return (uint32_t)p[0] | ((uint32_t)p[1] &lt;&lt; 8) |
++		((uint32_t)p[2] &lt;&lt; 16) | ((uint32_t)p[3] &lt;&lt; 24);
++}
++
++static const char *qmi_error(uint16_t e)
++{
++	switch (e) {
++	case 0: return "none";
++	case 1: return "malformed-message";
++	case 3: return "internal";
++	case 11: return "invalid-pin";
++	case 12: return "incorrect-pin";
++	case 16: return "not-provisioned";
++	case 17: return "missing-argument";
++	case 41: return "invalid-id";
++	case 90: return "incompatible-state";
++	case 94: return "not-supported";
++	default: return "unknown";
++	}
++}
++
++static const char *op_mode(uint8_t m)
++{
++	switch (m) {
++	case 0: return "online";
++	case 1: return "low-power";
++	case 2: return "factory-test";
++	case 3: return "offline";
++	case 4: return "resetting";
++	case 5: return "shutting-down";
++	case 6: return "persistent-low-power";
++	case 7: return "mode-only-low-power";
++	default: return "unknown";
++	}
++}
++
++static const char *reg_state(uint8_t s)
++{
++	switch (s) {
++	case 0: return "not-registered";
++	case 1: return "registered";
++	case 2: return "searching";
++	case 3: return "denied";
++	case 4: return "unknown";
++	default: return "unknown";
++	}
++}
++
++static const char *attach_state(uint8_t s)
++{
++	switch (s) {
++	case 0: return "unknown";
++	case 1: return "attached";
++	case 2: return "detached";
++	default: return "unknown";
++	}
++}
++
++static const char *radio_name(uint8_t r)
++{
++	switch (r) {
++	case 0: return "none";
++	case 1: return "cdma-1x";
++	case 2: return "cdma-evdo";
++	case 4: return "gsm";
++	case 5: return "umts";
++	case 8: return "lte";
++	case 9: return "td-scdma";
++	case 12: return "5gnr";
++	case 0xff: return "unknown";
++	default: return "other";
++	}
++}
++
++static void set_timeout(int sock, int sec)
++{
++	struct timeval tv;
++	tv.tv_sec = sec;
++	tv.tv_usec = 0;
++	setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &amp;tv, sizeof(tv));
++}
++
++static int lookup(int sock, uint32_t want, uint32_t *node, uint32_t *port)
++{
++	struct sockaddr_qrtr sq;
++	struct qrtr_ctrl_pkt pkt;
++	socklen_t sl = sizeof(sq);
++	uint8_t buf[4096];
++	int found = 0;
++
++	set_timeout(sock, 1);
++	if (getsockname(sock, (void *)&amp;sq, &amp;sl) || sq.sq_family != AF_QIPCRTR)
++		return -1;
++	memset(&amp;pkt, 0, sizeof(pkt));
++	pkt.cmd = QRTR_TYPE_NEW_LOOKUP;
++	sq.sq_port = QRTR_PORT_CTRL;
++	if (sendto(sock, &amp;pkt, sizeof(pkt), 0, (void *)&amp;sq, sizeof(sq)) &lt; 0)
++		return -1;
++
++	for (;;) {
++		struct sockaddr_qrtr from;
++		socklen_t fl = sizeof(from);
++		int n = recvfrom(sock, buf, sizeof(buf), 0, (void *)&amp;from, &amp;fl);
++		uint32_t service, instance;
++		if (n &lt; 0)
++			break;
++		if (from.sq_port != QRTR_PORT_CTRL || n &lt; (int)sizeof(pkt))
++			continue;
++		memcpy(&amp;pkt, buf, sizeof(pkt));
++		if (ld32(&amp;pkt.cmd) != QRTR_TYPE_NEW_SERVER)
++			continue;
++		service = ld32(&amp;pkt.server.service);
++		instance = ld32(&amp;pkt.server.instance) &gt;&gt; 8;
++		if (!service &amp;&amp; !instance &amp;&amp;
++		    !ld32(&amp;pkt.server.node) &amp;&amp; !ld32(&amp;pkt.server.port))
++			break;
++		if (service == want &amp;&amp; !found) {
++			*node = ld32(&amp;pkt.server.node);
++			*port = ld32(&amp;pkt.server.port);
++			found = 1;
++			printf("service %u at node %u port %u\n", want, *node, *port);
++		}
++	}
++	return found ? 0 : -1;
++}
++
++/* Send one QMI request. On a matching reply, copy it to out and return its size.
++ * Return -1 when the modem does not answer. */
++static int transact(int sock, uint32_t node, uint32_t port, uint16_t txn,
++		    uint16_t msg, const uint8_t *body, int body_len,
++		    uint8_t *out, int out_cap)
++{
++	uint8_t buf[512];
++	struct qmi_hdr hdr;
++	struct sockaddr_qrtr sq;
++	int i;
++
++	if ((int)sizeof(hdr) + body_len &gt; (int)sizeof(buf))
++		return -1;
++	memset(&amp;hdr, 0, sizeof(hdr));
++	hdr.type = QMI_REQUEST;
++	hdr.txn = txn;
++	hdr.msg = msg;
++	hdr.len = (uint16_t)body_len;
++	memcpy(buf, &amp;hdr, sizeof(hdr));
++	if (body_len)
++		memcpy(buf + sizeof(hdr), body, body_len);
++
++	memset(&amp;sq, 0, sizeof(sq));
++	sq.sq_family = AF_QIPCRTR;
++	sq.sq_node = node;
++	sq.sq_port = port;
++	if (sendto(sock, buf, sizeof(hdr) + body_len, 0, (void *)&amp;sq, sizeof(sq)) &lt; 0)
++		return -1;
++
++	for (i = 0; i &lt; 20; i++) {
++		struct sockaddr_qrtr from;
++		socklen_t fl = sizeof(from);
++		struct qmi_hdr rh;
++		int n = recvfrom(sock, out, out_cap, 0, (void *)&amp;from, &amp;fl);
++		if (n &lt; 0)
++			return -1;
++		if (from.sq_node != node || from.sq_port != port)
++			continue;
++		if (n &lt; (int)sizeof(rh))
++			continue;
++		memcpy(&amp;rh, out, sizeof(rh));
++		if (rh.type == QMI_RESPONSE &amp;&amp; rh.txn == txn &amp;&amp; rh.msg == msg)
++			return n;
++	}
++	return -1;
++}
++
++/* Result TLV 0x02 is two little-endian uint16s: result, then error.
++ * Return 0 on success, 1 on a QMI failure, -1 when the TLV is missing. */
++static int result_of(const uint8_t *buf, int n, uint16_t *err)
++{
++	const uint8_t *p;
++	const uint8_t *end;
++
++	*err = 0;
++	if (n &lt; (int)sizeof(struct qmi_hdr))
++		return -1;
++	p = buf + sizeof(struct qmi_hdr);
++	end = buf + n;
++	while (p + 3 &lt;= end) {
++		uint8_t type = p[0];
++		uint16_t ln = ru16(p + 1);
++		p += 3;
++		if (p + ln &gt; end)
++			return -1;
++		if (type == 0x02 &amp;&amp; ln &gt;= 4) {
++			if (ru16(p) == 0)
++				return 0;
++			*err = ru16(p + 2);
++			return 1;
++		}
++		p += ln;
++	}
++	return -1;
++}
++
++static int put_tlv(uint8_t *dst, uint8_t type, const uint8_t *v, int n)
++{
++	dst[0] = type;
++	dst[1] = (uint8_t)(n &amp; 0xff);
++	dst[2] = (uint8_t)((n &gt;&gt; 8) &amp; 0xff);
++	memcpy(dst + 3, v, n);
++	return 3 + n;
++}
++
++static int say_result(const char *what, const uint8_t *buf, int n)
++{
++	uint16_t err = 0;
++	int rc;
++
++	if (n &lt; 0) {
++		printf("%s: no response\n", what);
++		return -1;
++	}
++	rc = result_of(buf, n, &amp;err);
++	if (rc == 0) {
++		printf("%s: success\n", what);
++		return 0;
++	}
++	if (rc == 1) {
++		printf("%s: failed, %s (%u)\n", what, qmi_error(err), err);
++		return 1;
++	}
++	printf("%s: reply had no result\n", what);
++	return -1;
++}
++
++static int change_session(int sock, uint32_t node, uint32_t port,
++			  uint16_t *txn, uint8_t slot)
++{
++	uint8_t body[64];
++	uint8_t session[2];
++	uint8_t app[18];
++	uint8_t reply[512];
++	char what[64];
++	int n, rn;
++
++	session[0] = 0;
++	session[1] = 1;
++	app[0] = slot;
++	app[1] = 16;
++	memcpy(app + 2, usim_aid, 16);
++	n = put_tlv(body, 0x01, session, 2);
++	n += put_tlv(body + n, 0x10, app, 18);
++
++	set_timeout(sock, 8);
++	rn = transact(sock, node, port, (*txn)++, 0x0038, body, n, reply, sizeof(reply));
++	snprintf(what, sizeof(what), "change-provisioning-session slot %u", slot);
++	return say_result(what, reply, rn);
++}
++
++static int set_mode(int sock, uint32_t node, uint32_t port,
++		    uint16_t *txn, uint8_t mode)
++{
++	uint8_t body[8];
++	uint8_t reply[512];
++	char what[64];
++	int n, rn;
++
++	n = put_tlv(body, 0x01, &amp;mode, 1);
++	set_timeout(sock, 10);
++	rn = transact(sock, node, port, (*txn)++, 0x002e, body, n, reply, sizeof(reply));
++	snprintf(what, sizeof(what), "set-operating-mode %s", op_mode(mode));
++	return say_result(what, reply, rn);
++}
++
++static void print_mode(const uint8_t *buf, int n)
++{
++	const uint8_t *p;
++	const uint8_t *end;
++	uint16_t err = 0;
++	int rc = say_result("operating-mode", buf, n);
++
++	if (rc != 0)
++		return;
++	(void)err;
++	p = buf + sizeof(struct qmi_hdr);
++	end = buf + n;
++	while (p + 3 &lt;= end) {
++		uint8_t type = p[0];
++		uint16_t ln = ru16(p + 1);
++		p += 3;
++		if (p + ln &gt; end)
++			return;
++		if (type == 0x01 &amp;&amp; ln &gt;= 1)
++			printf("  mode: %s (%u)\n", op_mode(p[0]), p[0]);
++		else if (type == 0x10 &amp;&amp; ln &gt;= 2)
++			printf("  offline-reason: %u\n", ru16(p));
++		else if (type == 0x11 &amp;&amp; ln &gt;= 1)
++			printf("  hardware-restricted: %u\n", p[0]);
++		p += ln;
++	}
++}
++
++static void print_serving(const uint8_t *buf, int n)
++{
++	const uint8_t *p;
++	const uint8_t *end;
++	uint16_t err = 0;
++	int rc;
++	int has_reg = 0, has_plmn = 0, has_tac = 0, has_cid = 0, has_pcs = 0;
++	uint8_t reg = 0, cs = 0, ps = 0, net = 0, pcs = 0;
++	uint8_t radios[4];
++	uint8_t nradio = 0;
++	uint16_t mcc = 0, mnc = 0, tac = 0;
++	uint32_t cid = 0;
++	char desc[48];
++	unsigned i;
++
++	desc[0] = 0;
++	rc = result_of(buf, n, &amp;err);
++	if (n &lt; 0) {
++		printf("serving-system: no response\n");
++		return;
++	}
++	if (rc == 1) {
++		printf("serving-system: failed, %s (%u)\n", qmi_error(err), err);
++		return;
++	}
++	if (rc != 0) {
++		printf("serving-system: reply had no result\n");
++		return;
++	}
++	p = buf + sizeof(struct qmi_hdr);
++	end = buf + n;
++	while (p + 3 &lt;= end) {
++		uint8_t type = p[0];
++		uint16_t ln = ru16(p + 1);
++		const uint8_t *v;
++		p += 3;
++		if (p + ln &gt; end)
++			break;
++		v = p;
++		p += ln;
++		if (type == 0x01 &amp;&amp; ln &gt;= 5) {
++			uint8_t nr;
++			reg = v[0];
++			cs = v[1];
++			ps = v[2];
++			net = v[3];
++			nr = v[4];
++			if (nr &gt; 4)
++				nr = 4;
++			if (5 + nr &lt;= ln) {
++				nradio = nr;
++				memcpy(radios, v + 5, nr);
++			}
++			has_reg = 1;
++		} else if (type == 0x12 &amp;&amp; ln &gt;= 4) {
++			uint16_t k;
++			mcc = ru16(v);
++			mnc = ru16(v + 2);
++			desc[0] = 0;
++			if (ln &gt;= 5) {
++				uint8_t sl = v[4];
++				const uint8_t *s = v + 5;
++				uint16_t avail = (uint16_t)(ln - 5);
++				if (sl &gt; avail)
++					sl = (uint8_t)avail;
++				for (k = 0; k &lt; sl &amp;&amp; k + 1 &lt; sizeof(desc); k++) {
++					if (s[k] == 0 || s[k] &lt; 0x20 || s[k] &gt; 0x7e)
++						break;
++					desc[k] = (char)s[k];
++				}
++				desc[k] = 0;
++			}
++			has_plmn = 1;
++		} else if (type == 0x24 &amp;&amp; ln &gt;= 2) {
++			tac = ru16(v);
++			has_tac = 1;
++		} else if (type == 0x1d &amp;&amp; ln &gt;= 4) {
++			cid = ru32(v);
++			has_cid = 1;
++		} else if (type == 0x27 &amp;&amp; ln &gt;= 5) {
++			pcs = v[4];
++			has_pcs = 1;
++		}
++	}
++	if (!has_reg) {
++		printf("serving-system: success, no serving-system TLV\n");
++		return;
++	}
++	printf("serving-system: %s, cs %s, ps %s",
++		reg_state(reg), attach_state(cs), attach_state(ps));
++	if (nradio) {
++		printf(", rat");
++		for (i = 0; i &lt; nradio; i++)
++			printf(" %s", radio_name(radios[i]));
++	}
++	if (has_plmn) {
++		if (has_pcs &amp;&amp; pcs)
++			printf(", plmn %u-%03u", mcc, mnc);
++		else
++			printf(", plmn %u-%u", mcc, mnc);
++		if (desc[0])
++			printf(" \"%s\"", desc);
++	}
++	if (has_tac)
++		printf(", tac %u", tac);
++	if (has_cid)
++		printf(", cid %u", cid);
++	printf("\n");
++	(void)net;
++}
++
++static int read_back(int sock, uint32_t *dms_node, uint32_t *dms_port, uint16_t *txn)
++{
++	uint32_t nas_node = 0, nas_port = 0;
++	uint8_t reply[1024];
++	int i, rn;
++
++	if (lookup(sock, 2, dms_node, dms_port)) {
++		fprintf(stderr, "DMS service 2 disappeared\n");
++		return 1;
++	}
++	set_timeout(sock, 8);
++	rn = transact(sock, *dms_node, *dms_port, (*txn)++, 0x002d, NULL, 0, reply, sizeof(reply));
++	print_mode(reply, rn);
++
++	if (lookup(sock, 3, &amp;nas_node, &amp;nas_port)) {
++		fprintf(stderr, "NAS service 3 not found\n");
++		return 1;
++	}
++	for (i = 0; i &lt; 6; i++) {
++		if (i)
++			sleep(4);
++		set_timeout(sock, 8);
++		rn = transact(sock, nas_node, nas_port, (*txn)++, 0x0024,
++			      NULL, 0, reply, sizeof(reply));
++		print_serving(reply, rn);
++		if (rn &gt;= (int)sizeof(struct qmi_hdr) + 4) {
++			const uint8_t *p = reply + sizeof(struct qmi_hdr);
++			const uint8_t *end = reply + rn;
++			while (p + 3 &lt;= end) {
++				uint8_t type = p[0];
++				uint16_t ln = ru16(p + 1);
++				p += 3;
++				if (p + ln &gt; end)
++					break;
++				if (type == 0x01 &amp;&amp; ln &gt;= 1 &amp;&amp; (p[0] == 1 || p[0] == 3))
++					return 0;
++				p += ln;
++			}
++		}
++	}
++	return 0;
++}
++
++static const uint8_t *tlv_find(const uint8_t *buf, int n, uint8_t want, uint16_t *len)
++{
++	const uint8_t *p = buf + sizeof(struct qmi_hdr);
++	const uint8_t *end = buf + n;
++
++	if (n &lt; (int)sizeof(struct qmi_hdr))
++		return NULL;
++	while (p + 3 &lt;= end) {
++		uint8_t type = p[0];
++		uint16_t ln = ru16(p + 1);
++		p += 3;
++		if (p + ln &gt; end)
++			return NULL;
++		if (type == want) {
++			*len = ln;
++			return p;
++		}
++		p += ln;
++	}
++	return NULL;
++}
++
++static int panel(int sock)
++{
++	uint32_t nas_node = 0, nas_port = 0;
++	uint8_t reply[1024];
++	const uint8_t *v;
++	uint16_t ln, err = 0;
++	uint16_t txn = 1;
++	int rn;
++
++	if (lookup(sock, 3, &amp;nas_node, &amp;nas_port))
++		return 1;
++	set_timeout(sock, 5);
++	rn = transact(sock, nas_node, nas_port, txn++, 0x0024, NULL, 0, reply, sizeof(reply));
++	if (rn &gt; 0 &amp;&amp; result_of(reply, rn, &amp;err) == 0) {
++		v = tlv_find(reply, rn, 0x01, &amp;ln);
++		if (v &amp;&amp; ln &gt;= 5) {
++			printf("reg=%s\n", v[0] == 1 ? (v[2] == 1 ? "attached" : "registered") : reg_state(v[0]));
++			if (v[4] &amp;&amp; 5u + v[4] &lt;= ln)
++				printf("radio=%s\n", radio_name(v[5]));
++		}
++		v = tlv_find(reply, rn, 0x12, &amp;ln);
++		if (v &amp;&amp; ln &gt;= 5) {
++			char desc[33];
++			unsigned k, sl = v[4];
++			if (sl &gt; ln - 5u)
++				sl = ln - 5u;
++			for (k = 0; k &lt; sl &amp;&amp; k &lt; sizeof(desc) - 1; k++) {
++				if (v[5 + k] &lt; 0x20 || v[5 + k] &gt; 0x7e)
++					break;
++				desc[k] = (char)v[5 + k];
++			}
++			desc[k] = 0;
++			if (desc[0])
++				printf("operator=%s\n", desc);
++			else
++				printf("operator=%u-%02u\n", ru16(v), ru16(v + 2));
++		}
++	}
++	set_timeout(sock, 5);
++	rn = transact(sock, nas_node, nas_port, txn++, 0x004f, NULL, 0, reply, sizeof(reply));
++	if (rn &gt; 0 &amp;&amp; result_of(reply, rn, &amp;err) == 0) {
++		/* 0x14 LTE: rssi s8, rsrq s8, rsrp s16, snr s16 (0.1 dB) */
++		v = tlv_find(reply, rn, 0x14, &amp;ln);
++		if (v &amp;&amp; ln &gt;= 6) {
++			int16_t rsrp = (int16_t)ru16(v + 2);
++			printf("rssi=%d\nrsrq=%d\nrsrp=%d\n", (int8_t)v[0], (int8_t)v[1], rsrp);
++			printf("snr=%d\n", (int16_t)ru16(v + 4) / 10);
++			return 0;
++		}
++		/* 0x13 WCDMA: rssi s8, ecio s16; 0x12 GSM: rssi s8 */
++		v = tlv_find(reply, rn, 0x13, &amp;ln);
++		if (!v)
++			v = tlv_find(reply, rn, 0x12, &amp;ln);
++		if (v &amp;&amp; ln &gt;= 1)
++			printf("rssi=%d\n", (int8_t)v[0]);
++	}
++	return 0;
++}
++
++int main(int argc, char **argv)
++{
++	uint32_t uim_node = 0, uim_port = 0;
++	uint32_t dms_node = 0, dms_port = 0;
++	uint16_t txn = 1;
++	int sock, rc;
++	int online_only = argc &gt; 1 &amp;&amp; strcmp(argv[1], "online") == 0;
++	int once = argc &gt; 1 &amp;&amp; strcmp(argv[1], "once") == 0;
++	int status_only = argc &gt; 1 &amp;&amp; strcmp(argv[1], "status") == 0;
++
++	sock = socket(AF_QIPCRTR, SOCK_DGRAM, 0);
++	if (sock &lt; 0) {
++		perror("socket AF_QIPCRTR");
++		return 1;
++	}
++	if (argc &gt; 1 &amp;&amp; strcmp(argv[1], "panel") == 0) {
++		rc = panel(sock);
++		close(sock);
++		return rc;
++	}
++	if (!online_only &amp;&amp; lookup(sock, 11, &amp;uim_node, &amp;uim_port)) {
++		fprintf(stderr, "UIM service 11 not found\n");
++		return 1;
++	}
++	if (lookup(sock, 2, &amp;dms_node, &amp;dms_port)) {
++		fprintf(stderr, "DMS service 2 not found\n");
++		return 1;
++	}
++	if (status_only) {
++		uint32_t nas_node = 0, nas_port = 0;
++		uint8_t reply[1024];
++		int rn;
++
++		set_timeout(sock, 8);
++		rn = transact(sock, dms_node, dms_port, txn++, 0x002d, NULL, 0, reply, sizeof(reply));
++		print_mode(reply, rn);
++		if (lookup(sock, 3, &amp;nas_node, &amp;nas_port)) {
++			fprintf(stderr, "NAS service 3 not found\n");
++			close(sock);
++			return 1;
++		}
++		set_timeout(sock, 8);
++		rn = transact(sock, nas_node, nas_port, txn++, 0x0024, NULL, 0, reply, sizeof(reply));
++		print_serving(reply, rn);
++		close(sock);
++		return 0;
++	}
++	if (online_only) {
++		rc = set_mode(sock, dms_node, dms_port, &amp;txn, 0);
++		read_back(sock, &amp;dms_node, &amp;dms_port, &amp;txn);
++		close(sock);
++		return rc == 0 ? 0 : 1;
++	}
++	if (once) {
++		uint8_t reply[1024];
++		int rn;
++
++		printf("before any mode change:\n");
++		set_timeout(sock, 8);
++		rn = transact(sock, dms_node, dms_port, txn++, 0x002d, NULL, 0, reply, sizeof(reply));
++		print_mode(reply, rn);
++		rc = change_session(sock, uim_node, uim_port, &amp;txn, 1);
++		if (rc != 0)
++			change_session(sock, uim_node, uim_port, &amp;txn, 0);
++		rc = set_mode(sock, dms_node, dms_port, &amp;txn, 0);
++		read_back(sock, &amp;dms_node, &amp;dms_port, &amp;txn);
++		close(sock);
++		return rc == 0 ? 0 : 1;
++	}
++
++	rc = change_session(sock, uim_node, uim_port, &amp;txn, 1);
++	if (rc != 0)
++		change_session(sock, uim_node, uim_port, &amp;txn, 0);
++
++	rc = set_mode(sock, dms_node, dms_port, &amp;txn, 0);
++	if (rc != 0) {
++		set_mode(sock, dms_node, dms_port, &amp;txn, 1);
++		set_mode(sock, dms_node, dms_port, &amp;txn, 0);
++	}
++
++	read_back(sock, &amp;dms_node, &amp;dms_port, &amp;txn);
++	close(sock);
++	return 0;
++}
+</pre>

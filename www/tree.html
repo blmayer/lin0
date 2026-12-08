@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>lin0 tree 056f947</title>
+<title>lin0 tree 5f90acb</title>
 <meta name="color-scheme" content="light dark">
 <link rel=icon href=data:,>
 <style>pre{width:52ch;margin:2ch auto;white-space:pre-wrap}a{color:#ff00ff}</style>
@@ -10,16 +10,16 @@
 
 <a href=log.html>log</a> | <a href=tree.html>tree</a> | <a href=refs.html>refs</a>
 
-commit <a href=commit-056f947.html>056f947</a>
-sanders: mobile data works (IPv6 over ipa2-lite).
+commit <a href=commit-5f90acb.html>5f90acb</a>
+sanders: build target, status panel network info, memshare.
 
 size    perm    path                                
 ------  ------  ------------------------------------
      6  100644  .dockerignore                       
    224  100644  .gitignore                          
    194  100644  Dockerfile                          
-   31K  100644  Makefile                            
-   12K  100644  README.md                           
+   38K  100644  Makefile                            
+   14K  100644  README.md                           
   160K  100644  configs/hpelitedesk-linux.config    
     7K  100644  configs/hpelitedesk-toybox.config   
   225K  100644  configs/m1mac-linux.config          
@@ -35,6 +35,7 @@ size    perm    path
     7K  100644  configs/rpi3bplus-toybox.config     
     4K  100644  configs/rpizero-linux.config        
     7K  100644  configs/rpizero-toybox.config       
+   15K  100644  configs/sanders-linux.config        
   139K  100644  configs/x86_64-generic-linux.config 
     7K  100644  configs/x86_64-generic-toybox.config
   139K  100644  configs/x86_64-linux.config         
@@ -59,11 +60,13 @@ size    perm    path
     2K  100644  patches/linux-sanders-0004-drm-msm-d
     4K  100644  patches/linux-sanders-0005-input-san
     1K  100644  patches/linux-sanders-0006-wcn36xx-w
+   37K  100644  patches/sanders-7.2/linux-sanders-00
     1K  100644  patches/tcc-0001-added-ld-path-for-b
     1K  100644  patches/toybox-0001-getty-show-issue
     2K  100644  patches/upstream/0001-arm64-dts-rock
    195  100644  patches/upstream/cover-letter.txt   
      0  100644  pkg/.gitkeep                        
+    2K  100644  pkg/sanders/README.md               
     1K  100644  pkg/sanders/bamread.c               
    98K  100644  pkg/sanders/caf/ipa_dp.c            
    36K  100644  pkg/sanders/caf/ipa_flt.c           
@@ -79,8 +82,10 @@ size    perm    path
   152K  100644  pkg/sanders/caf/ipa_utils_caf.c     
   136K  100644  pkg/sanders/caf/ipa_v2.c            
    83K  100644  pkg/sanders/caf/rmnet_ipa.c         
+    1K  100644  pkg/sanders/ifaddr.c                
+    4K  100755  pkg/sanders/init                    
     1K  100644  pkg/sanders/ipa-regdump.sh          
-   640  100755  pkg/sanders/ipa-session             
+    1K  100755  pkg/sanders/ipa-session             
    47K  100644  pkg/sanders/ipa/bam.c               
     5K  100644  pkg/sanders/ipa/ipa_cmd.h           
     7K  100644  pkg/sanders/ipa/ipa_data-v2.c       
@@ -96,10 +101,13 @@ size    perm    path
     9K  100644  pkg/sanders/ipa/ipa_qmi_msg.h       
    30K  100644  pkg/sanders/ipa/ipa_table.c         
     2K  100644  pkg/sanders/ipa/ipa_table.h         
+    1K  100644  pkg/sanders/lineage-capture.sh      
+    2K  100755  pkg/sanders/modem-start             
     6K  100755  pkg/sanders/panel-status            
    946  100644  pkg/sanders/peek.c                  
    844  100644  pkg/sanders/poke.c                  
     1K  100644  pkg/sanders/qmap-send.c             
+   16K  100644  pkg/sanders/qmi-online.c            
    28K  100644  pkg/sanders/qmi-wds6.c              
    26M  100644  rootfs-radxacm5io.tar.gz            
    521  100755  scripts/after-boot.sh               
@@ -120,6 +128,7 @@ size    perm    path
    26K  100644  www/commit-02dd78d.html             
     1K  100644  www/commit-0350c10.html             
     2K  100644  www/commit-0511dd4.html             
+    3K  100644  www/commit-056f947.html             
     1K  100644  www/commit-06e2a30.html             
     2K  100644  www/commit-09420d6.html             
     1K  100644  www/commit-0c95da4.html             
@@ -199,6 +208,7 @@ size    perm    path
     1K  100644  www/commit-b3e163c.html             
    805  100644  www/commit-b487add.html             
     2K  100644  www/commit-b567abe.html             
+   45K  100644  www/commit-bce537f.html             
    36K  100644  www/commit-bdd1d2c.html             
     1K  100644  www/commit-bedfb27.html             
     3K  100644  www/commit-c0cd2c3.html             
@@ -252,6 +262,7 @@ size    perm    path
     1K  100644  www/tree-02dd78d.html               
     1K  100644  www/tree-0350c10.html               
    666  100644  www/tree-0511dd4.html               
+   19K  100644  www/tree-056f947.html               
    899  100644  www/tree-06e2a30.html               
     2K  100644  www/tree-09420d6.html               
    992  100644  www/tree-0c95da4.html               
@@ -331,6 +342,7 @@ size    perm    path
    796  100644  www/tree-b3e163c.html               
     1K  100644  www/tree-b487add.html               
     1K  100644  www/tree-b567abe.html               
+   18K  100644  www/tree-bce537f.html               
    15K  100644  www/tree-bdd1d2c.html               
     1K  100644  www/tree-bedfb27.html               
     1K  100644  www/tree-c0cd2c3.html               
@@ -369,6 +381,6 @@ size    perm    path
    921  100644  www/tree-fb9c98f.html               
    15K  100644  www/tree-fe76b98.html               
     1K  100644  www/tree-feede66.html               
-   18K  100644  www/tree.html                       
+   19K  100644  www/tree.html                       
    14K  100644  www/wiki.html                       
 </pre>
