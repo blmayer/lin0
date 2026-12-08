@@ -128,8 +128,13 @@ dmesg -n 1
 	done
 ) &
 
-# The modem is started from the shell, not here. Loading IPA during
-# boot has wedged the machine.
+# Mobile data: modem, IPv6 call on rmnet0, redial when it drops
+# (pkg/sanders/README.md). Started a little after boot: loading the old
+# IPA driver during early boot wedged the machine. Touch
+# /etc/no-mobile-data to keep the modem off.
+if [ -x /bin/ipa-session ] && [ ! -e /etc/no-mobile-data ]; then
+	(sleep 20; exec /bin/ipa-session) </dev/null >/var/log/ipa-session.log 2>&1 &
+fi
 
 # Serve the restored home. Plain on 2000, TLS on 443.
 if [ -x /home/lebenswelt/.local/bin/servrian ]; then

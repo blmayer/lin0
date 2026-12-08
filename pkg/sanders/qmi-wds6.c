@@ -21,6 +21,7 @@
 #define WDS_LIST     0x002a
 #define WDS_SETTINGS 0x002b
 #define WDS_GET      0x002d
+#define WDS_PKT_STATUS 0x0022
 #define WDS_FAMILY   0x004d
 #define WDS_BIND_MUX 0x00a2
 #define WDS_BIND_SUB 0x00af
@@ -35,6 +36,12 @@
 
 static const char apn[] = "zap.vivo.com.br";
 static const char rmnet_name[] = "rmnet0";
+
+/* Address this run put on rmnet0, so the holder can swap it when the
+ * network hands out a new one.
+ */
+static uint8_t cur_addr[16];
+static int cur_prefix;
 
 struct qmi_hdr {
 	uint8_t type;
@@ -556,6 +563,36 @@ static int dpm_open_body(uint8_t *body, uint32_t iface, uint32_t rx, uint32_t tx
 	return n;
 }
 
+static int link_del(const char *name)
+{
+	char buf[128];
+	struct nlmsghdr *nh;
+	struct ifinfomsg *ifi;
+	unsigned idx = if_nametoindex(name);
+	int fd, rc;
+
+	if (!idx)
+		return 0;
+	fd = nl_open();
+	if (fd < 0)
+		return -1;
+	memset(buf, 0, sizeof(buf));
+	nh = (struct nlmsghdr *)buf;
+	nh->nlmsg_type = RTM_DELLINK;
+	nh->nlmsg_flags = NLM_F_REQUEST | NLM_F_ACK;
+	ifi = NLMSG_DATA(nh);
+	ifi->ifi_family = AF_UNSPEC;
+	ifi->ifi_index = (int)idx;
+	nh->nlmsg_len = NLMSG_LENGTH(sizeof(*ifi));
+	rc = send(fd, buf, nh->nlmsg_len, 0);
+	if (rc < 0 || nl_ack(fd)) {
+		close(fd);
+		return -1;
+	}
+	close(fd);
+	return 0;
+}
+
 static int rmnet_add(void)
 {
 	char buf[512];
@@ -574,8 +611,13 @@ static int rmnet_add(void)
 		return -1;
 	}
 	if (if_nametoindex(rmnet_name)) {
-		printf("%s already exists\n", rmnet_name);
-		return 0;
+		/* Left over from an earlier call: drop it with its
+		 * addresses and routes, which belong to that call.
+		 */
+		if (link_del(rmnet_name))
+			printf("del %s: %s\n", rmnet_name, strerror(errno));
+		else
+			printf("deleted old %s\n", rmnet_name);
 	}
 	fd = nl_open();
 	if (fd < 0) {
@@ -709,6 +751,33 @@ static int addr_add(unsigned ifindex, const uint8_t addr[16], int prefix)
 	return 0;
 }
 
+static int addr_del(unsigned ifindex, const uint8_t addr[16], int prefix)
+{
+	char buf[256];
+	struct nlmsghdr *nh;
+	struct ifaddrmsg *ifa;
+	int fd, off, rc;
+
+	fd = nl_open();
+	if (fd < 0)
+		return -1;
+	memset(buf, 0, sizeof(buf));
+	nh = (struct nlmsghdr *)buf;
+	nh->nlmsg_type = RTM_DELADDR;
+	nh->nlmsg_flags = NLM_F_REQUEST | NLM_F_ACK;
+	ifa = NLMSG_DATA(nh);
+	ifa->ifa_family = AF_INET6;
+	ifa->ifa_prefixlen = (uint8_t)prefix;
+	ifa->ifa_index = ifindex;
+	off = NLMSG_LENGTH(sizeof(*ifa));
+	off = nl_put(buf, off, sizeof(buf), IFA_LOCAL, addr, 16);
+	nh->nlmsg_len = (unsigned)off;
+	rc = send(fd, buf, off, 0);
+	rc = (rc < 0 || nl_ack(fd)) ? -1 : 0;
+	close(fd);
+	return rc;
+}
+
 static int route_add(unsigned ifindex, const uint8_t gw[16])
 {
 	char buf[256];
@@ -810,7 +879,19 @@ static void write_resolv(const uint8_t dns[][16], int n)
 	close(fd);
 }
 
-static int take_ipv6(const uint8_t *buf, int n)
+static int same_prefix(const uint8_t *a, const uint8_t *b, int bits)
+{
+	int i;
+
+	for (i = 0; bits > 0; i++, bits -= 8) {
+		uint8_t m = bits >= 8 ? 0xff : (uint8_t)(0xff << (8 - bits));
+		if ((a[i] ^ b[i]) & m)
+			return 0;
+	}
+	return 1;
+}
+
+static int take_ipv6(const uint8_t *buf, int n, int fresh)
 {
 	const uint8_t *p, *end;
 	uint8_t addr[16], gw[16], dns[2][16];
@@ -842,6 +923,25 @@ static int take_ipv6(const uint8_t *buf, int n)
 		if ((type == 0x27 || type == 0x28) && ln >= 16 && ndns < 2)
 			memcpy(dns[ndns++], p, 16);
 		p += ln;
+	}
+	if (!fresh) {
+		/* Holder re-check: only act when the prefix moved. */
+		ifindex = if_nametoindex(rmnet_name);
+		if (!have_addr || !ifindex)
+			return 0;
+		/* The modem makes up a new interface ID on every query; the
+		 * network routes the whole prefix, so only that counts. */
+		if (prefix == cur_prefix && same_prefix(addr, cur_addr, prefix))
+			return 0;
+		if (!addr_any(cur_addr))
+			addr_del(ifindex, cur_addr, cur_prefix);
+		addr_add(ifindex, addr, prefix);
+		memcpy(cur_addr, addr, 16);
+		cur_prefix = prefix;
+		if (have_gw)
+			route_add(ifindex, gw);
+		write_resolv(dns, ndns);
+		return 1;
 	}
 	write_resolv(dns, ndns);
 	if (have_addr) {
@@ -877,6 +977,8 @@ static int take_ipv6(const uint8_t *buf, int n)
 	ifindex = if_nametoindex(rmnet_name);
 	if (have_addr) {
 		addr_add(ifindex, addr, prefix);
+		memcpy(cur_addr, addr, 16);
+		cur_prefix = prefix;
 		printf("  prefix %d\n", prefix);
 	}
 	if (have_gw)
@@ -887,8 +989,8 @@ static int take_ipv6(const uint8_t *buf, int n)
 
 #define WDS_PKT_STATS 0x0024
 
-/* Modem-side packet counters for this client's bearer, appended to
- * /var/log/wds-stats.txt every 5 s. tx is uplink the modem received
+/* Modem-side packet counters for this client's bearer, rewritten in
+ * /var/log/wds-stats.txt every 5 s (one line, so it never grows). tx is uplink the modem received
  * from the AP and sent, rx is downlink from the network.
  */
 static void log_stats(int sock, uint32_t node, uint32_t port, uint16_t txn)
@@ -906,7 +1008,7 @@ static void log_stats(int sock, uint32_t node, uint32_t port, uint16_t txn)
 	set_timeout(sock, 3);
 	n = transact(sock, node, port, txn, WDS_PKT_STATS, body, n,
 		     reply, sizeof(reply));
-	out = fopen("/var/log/wds-stats.txt", "a");
+	out = fopen("/var/log/wds-stats.txt", "w");
 	if (!out)
 		return;
 	{
@@ -944,10 +1046,70 @@ static void log_stats(int sock, uint32_t node, uint32_t port, uint16_t txn)
 	fclose(out);
 }
 
+static void event(const char *msg)
+{
+	FILE *f = fopen("/var/log/wds6-events.txt", "a");
+	FILE *u;
+	char up[32] = "?";
+
+	if (!f)
+		return;
+	u = fopen("/proc/uptime", "r");
+	if (u) {
+		if (fscanf(u, "%31s", up) != 1)
+			up[0] = 0;
+		fclose(u);
+	}
+	fprintf(f, "%s %s\n", up, msg);
+	fclose(f);
+}
+
+/* WDS Get Packet Service Status: TLV 0x01 is the connection status
+ * (1 disconnected, 2 connected, 3 suspended, 4 authenticating) and a
+ * reconfiguration-required flag. Returns the status, or -1 with no
+ * answer.
+ */
+static int pkt_status(int sock, uint32_t node, uint32_t port, uint16_t txn,
+		      int *reconf)
+{
+	uint8_t reply[256];
+	const uint8_t *p, *end;
+	uint16_t err;
+	int n;
+
+	set_timeout(sock, 3);
+	n = transact(sock, node, port, txn, WDS_PKT_STATUS, NULL, 0,
+		     reply, sizeof(reply));
+	if (n <= (int)sizeof(struct qmi_hdr) || result_of(reply, n, &err) != 0)
+		return -1;
+	p = reply + sizeof(struct qmi_hdr);
+	end = reply + n;
+	while (p + 3 <= end) {
+		uint8_t t = p[0];
+		uint16_t ln = ru16(p + 1);
+		p += 3;
+		if (p + ln > end)
+			break;
+		if (t == 0x01 && ln >= 1) {
+			*reconf = ln >= 2 && p[1];
+			return p[0];
+		}
+		p += ln;
+	}
+	return -1;
+}
+
+/* The forked holder keeps the WDS client (the call lives as long as
+ * this socket) and watches it: it exits when the network drops the
+ * call or the modem stops answering, so ipa-session can dial again,
+ * and swaps the rmnet0 address when the network hands out a new prefix.
+ */
 static void hold_client(int sock, uint32_t node, uint32_t port, uint16_t txn)
 {
 	pid_t pid = fork();
 	FILE *f;
+	int down = 0, silent = 0, tick = 0;
+
 	if (pid < 0) {
 		printf("fork: %s\n", strerror(errno));
 		printf("session ends when this process exits\n");
@@ -955,7 +1117,7 @@ static void hold_client(int sock, uint32_t node, uint32_t port, uint16_t txn)
 	}
 	if (pid > 0) {
 		printf("wds client held by pid %d\n", (int)pid);
-		f = fopen("/tmp/qmi-wds6.pid", "w");
+		f = fopen("/run/qmi-wds6.pid", "w");
 		if (f) {
 			fprintf(f, "%d\n", (int)pid);
 			fclose(f);
@@ -967,14 +1129,53 @@ static void hold_client(int sock, uint32_t node, uint32_t port, uint16_t txn)
 	setsid();
 	signal(SIGHUP, SIG_IGN);
 	signal(SIGINT, SIG_IGN);
-	signal(SIGTERM, SIG_IGN);
 	close(0);
 	close(1);
 	close(2);
-	for (;;) {
+	/* stdio on /dev/null: helpers still printf. */
+	if (open("/dev/null", O_RDWR) == 0) {
+		dup2(0, 1);
+		dup2(0, 2);
+	}
+	event("call up");
+	for (;; tick++) {
+		int reconf = 0;
+		int st = pkt_status(sock, node, port, txn++, &reconf);
+
+		if (st < 0) {
+			if (++silent >= 6) {
+				event("modem not answering, ending call");
+				break;
+			}
+		} else {
+			silent = 0;
+		}
+		if (st == 1 || st == 3) {
+			if (++down >= 2) {
+				event(st == 1 ? "network disconnected the call" :
+				      "call suspended, ending it");
+				break;
+			}
+		} else if (st == 2) {
+			down = 0;
+		}
+		if (st == 2 && (reconf || tick % 12 == 0)) {
+			uint8_t body[16], reply[1024];
+			int n = put_u32(body, 0x10, 0x0000ffff);
+			set_timeout(sock, 5);
+			n = transact(sock, node, port, txn++, WDS_GET, body, n,
+				     reply, sizeof(reply));
+			if (n > (int)sizeof(struct qmi_hdr) &&
+			    take_ipv6(reply, n, 0) == 1)
+				event("new prefix from the network");
+		}
 		log_stats(sock, node, port, txn++);
 		sleep(5);
 	}
+	/* Leave nothing that looks connected. */
+	link_del(rmnet_name);
+	unlink("/run/qmi-wds6.pid");
+	_exit(1);
 }
 
 int main(void)
@@ -1149,7 +1350,7 @@ int main(void)
 			      reply, sizeof(reply));
 		if (say("current-settings", reply, gn) == 0 && gn > 0) {
 			memcpy(saved, reply, (size_t)gn);
-			take_ipv6(saved, gn);
+			take_ipv6(saved, gn, 1);
 		}
 	}
 	hold_client(sock, wds_node, wds_port, txn);

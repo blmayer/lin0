@@ -1,34 +1,122 @@
 #!/bin/sh
-# Bring up mobile data on sanders (kernel 7.3, ipa2-lite): start the modem,
-# open rmnet_ipa0 once the IPA handshake is done, wait for WDS, put the
-# modem online, then the IPv6 call on rmnet0 (qmi-wds6, QMAP).
+# Mobile data on sanders (kernel 7.3, ipa2-lite).
+#
+#   ipa-session        start the modem, dial, then stay in the background
+#                      and redial whenever the call drops
+#   ipa-session stop   end the supervisor and the call
+#
+# The call is held by the qmi-wds6 holder (/run/qmi-wds6.pid). The
+# holder exits when the network drops the call or the modem stops
+# answering, and swaps the rmnet0 address itself when the network hands
+# out a new prefix inside the call. This script dials again after the
+# holder exits, restarts the modem if it crashed and did not recover,
+# and refreshes /run/modem.status (read by panel-status) every 15 s.
+# Log: /var/log/ipa-session.log; call events: /var/log/wds6-events.txt.
+
+PIDFILE=/run/ipa-session.pid
+HOLDER=/run/qmi-wds6.pid
+
+log() {
+	echo "$*"
+	echo "ipa-session: $*" >/dev/kmsg 2>/dev/null
+}
+
+alive() {
+	[ -r "$1" ] && kill -0 "$(cat "$1")" 2>/dev/null
+}
+
+if [ "$1" = stop ]; then
+	alive $PIDFILE && kill "$(cat $PIDFILE)"
+	alive $HOLDER && kill "$(cat $HOLDER)"
+	rm -f $PIDFILE $HOLDER /run/modem.status
+	exit 0
+fi
+if alive $PIDFILE; then
+	echo "already running (pid $(cat $PIDFILE))"
+	exit 0
+fi
+
 # A fresh root image ships the C tools as sources in /src.
 for t in qmi-online qmi-wds6 ifaddr; do
 	[ -x /bin/$t ] || [ ! -r /src/$t.c ] ||
 		tcc -B/lib/tcc -I/include -O2 -o /bin/$t /src/$t.c
 done
-modem-start >/dev/null 2>&1
-for i in $(seq 1 30); do ip link set rmnet_ipa0 up 2>/dev/null && break; sleep 2; done
-for i in $(seq 1 30); do qrtr-lookup | grep -q "Wireless Data Service" && break; sleep 2; done
-echo "0 2147483647" > /proc/sys/net/ipv4/ping_group_range
-rm -f /var/log/wds-stats.txt
-qmi-online >/dev/null 2>&1
-QMI_AGG=5 qmi-wds6 > /var/log/wds6.txt 2>&1
+
+modem_rproc() {
+	for d in /sys/class/remoteproc/remoteproc*; do
+		[ "$(cat $d/name 2>/dev/null)" = 4080000.remoteproc ] && {
+			echo $d
+			return
+		}
+	done
+}
+
+# Start the modem once per boot; after that only restart it if it is
+# down (recovery normally restarts it by itself after a crash).
+modem_up() {
+	rp=$(modem_rproc)
+	if [ -z "$rp" ] || ! [ -d /sys/class/net/rmnet_ipa0 ]; then
+		modem-start >/dev/null 2>&1
+		rp=$(modem_rproc)
+	fi
+	case $(cat $rp/state 2>/dev/null) in
+	running) ;;
+	*)
+		log "modem $(cat $rp/state 2>/dev/null), starting it"
+		echo start > $rp/state 2>/dev/null
+		;;
+	esac
+	for i in $(seq 1 30); do
+		ip link set rmnet_ipa0 up 2>/dev/null && break
+		sleep 2
+	done
+	for i in $(seq 1 30); do
+		qrtr-lookup | grep -q "Wireless Data Service" && return 0
+		sleep 2
+	done
+	return 1
+}
+
+dial() {
+	modem_up || { log "no WDS service"; return 1; }
+	echo "0 2147483647" > /proc/sys/net/ipv4/ping_group_range
+	qmi-online >/dev/null 2>&1
+	QMI_AGG=5 qmi-wds6 > /var/log/wds6.txt 2>&1
+	alive $HOLDER || { log "call failed: $(grep start-network /var/log/wds6.txt | tail -1)"; return 1; }
+	log "call up: $(sed -n 's/^addr //p' /var/log/wds6.txt | tail -1)"
+	return 0
+}
+
+status() {
+	apn=$(sed -n 's/^ipv6-only apn \([^ ]*\).*/\1/p' /var/log/wds6.txt)
+	{ echo "apn=${apn:--}"; qmi-online panel | grep =; } \
+		> /run/modem.status.new 2>/dev/null &&
+		mv /run/modem.status.new /run/modem.status
+}
+
+dial
 grep -E "start-network|address:" /var/log/wds6.txt
 
-# Keep /run/modem.status (read by panel-status) current while the call is up.
-apn=$(sed -n 's/^ipv6-only apn \([^ ]*\).*/\1/p' /var/log/wds6.txt)
-if ! { [ -r /run/modem-status.pid ] && kill -0 "$(cat /run/modem-status.pid)" 2>/dev/null; }; then
-	(
-		while :; do
-			if [ -d /sys/class/net/rmnet0 ]; then
-				{ echo "apn=${apn:--}"; qmi-online panel | grep =; } > /run/modem.status.new 2>/dev/null &&
-					mv /run/modem.status.new /run/modem.status
-			else
-				rm -f /run/modem.status
-			fi
+(
+	trap 'exit 0' TERM
+	wait=15
+	while :; do
+		if alive $HOLDER; then
+			status
+			wait=15
 			sleep 15
-		done
-	) </dev/null >/dev/null 2>&1 &
-	echo $! > /run/modem-status.pid
-fi
+			continue
+		fi
+		rm -f /run/modem.status
+		log "call down, dialing again"
+		if dial; then
+			wait=15
+		else
+			log "retry in ${wait}s"
+			sleep $wait
+			wait=$((wait * 2))
+			[ $wait -gt 300 ] && wait=300
+		fi
+	done
+) </dev/null >>/var/log/ipa-session.log 2>&1 &
+echo $! > $PIDFILE

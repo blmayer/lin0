@@ -34,8 +34,9 @@ battery (`/sys/class/power_supply/qcom-battery`) and charger
 `make sanders-root` installs these onto the root image:
 
 - `init` is PID 1. It brings up the USB gadget (ECM before ACM, usb0
-  `10.42.0.2/24`), Dropbear, and the Wi-Fi modules. It does not start
-  the modem. The foreground process is `panel-status`. Do not kill it.
+  `10.42.0.2/24`), Dropbear, and the Wi-Fi modules, and starts
+  `ipa-session` 20 s after boot (touch `/etc/no-mobile-data` to keep the
+  modem off). The foreground process is `panel-status`. Do not kill it.
 - `panel-status` redraws `/dev/tty0` every 5 seconds: kernel, battery,
   temperatures, Wi-Fi, modem, network, APN, signal, IPv6, rate, USB.
   The network lines come from `/run/modem.status`.
@@ -44,13 +45,28 @@ battery (`/sys/class/power_supply/qcom-battery`) and charger
   starts remoteproc `4080000`.
 - `ipa-session` brings mobile data up: `modem-start`, `rmnet_ipa0` up,
   `qmi-online`, then `qmi-wds6` (QMAP) for the IPv6 call on `rmnet0`.
-  It refreshes `/run/modem.status` every 15 s while `rmnet0` exists.
+  It then stays in the background: it refreshes `/run/modem.status`
+  every 15 s and dials again (15 s backoff, doubling to 5 min) when the
+  call ends; if the modem crashed and did not recover it starts it.
+  `ipa-session stop` ends it and the call. Log:
+  `/var/log/ipa-session.log`.
 - `/src/qmi-online.c`, `/src/qmi-wds6.c` and `/src/ifaddr.c` are built
   with `tcc` by `ipa-session` the first time.
 
 `qmi-online` opens the USIM and puts the modem online. `qmi-online panel`
 only reads: carrier, radio, registration and LTE signal.
-`qmi-wds6` is the IPv6-only WDS client for APN `zap.vivo.com.br`. Its DPM
+`qmi-wds6` is the IPv6-only WDS client for APN `zap.vivo.com.br`. A
+forked holder keeps the call (`/run/qmi-wds6.pid`). Every 5 s it asks
+the modem for the call state and ends when the network has dropped the
+call or the modem stops answering; it then deletes `rmnet0` so nothing
+looks connected. Every 60 s, or when the modem flags reconfiguration,
+it re-reads the address and swaps it on `rmnet0` if the prefix changed
+(the modem makes up a new interface ID on every query, so that part is
+ignored). The
+kernel also follows router advertisements on `rmnet0` (`accept_ra=2`),
+so a prefix change inside a call gets a new SLAAC address. Events go to
+`/var/log/wds6-events.txt`, counters to `/var/log/wds-stats.txt`
+(one line, rewritten). Its DPM
 Open Port sends only the hardware data port, as ModemManager does; the
 stock netmgr form (`QMI_DPM_FULL=1`) makes the modem drop uplink.
 `ifaddr IFACE 4|6` prints an address: toybox `ip` fails with "Invalid

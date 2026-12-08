@@ -247,9 +247,10 @@ the Tianma and BOE panel drivers, DSI PHY, touchscreen and Wi-Fi fixes.
 Wi-Fi (`qcom_wcnss_pil`, `wcn36xx`), the modem (`qcom_q6v5_mss`,
 `rmtfs_mem`) and mobile data (`ipa2-lite`, `rmnet`) are modules. Init
 copies them off the cache partition after the root disk is mounted.
-The modem is not started from init. `ipa-session` starts it and brings
-up IPv6 mobile data on `rmnet0`; the status screen shows carrier,
-signal and address. See `pkg/sanders/README.md`.
+Init runs `ipa-session` 20 s after boot: it starts the modem, brings
+up IPv6 mobile data on `rmnet0` and dials again when the call drops
+(`/etc/no-mobile-data` keeps the modem off). The status screen shows
+carrier, signal and address. See `pkg/sanders/README.md`.
 
 Boot is lk2nd, already installed in the `boot` and `recovery` partitions.
 Those two partitions stay as they are.

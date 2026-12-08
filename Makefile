@@ -789,9 +789,15 @@ build/sanders/.patched: $(SANDERS_PATCHES)
 build/sanders/.kernel: configs/sanders-linux.config build/sanders/.patched
 	@echo "==> linux (sanders) $(SANDERS_LINUX_SRC)"
 	$(MAKE) -C "$(SANDERS_LINUX_SRC)" ARCH=arm64 CROSS_COMPILE="$(SANDERS_CROSS)" defconfig
-	"$(SANDERS_LINUX_SRC)/scripts/kconfig/merge_config.sh" -m \
+	# -O: merge_config.sh writes to the current directory otherwise.
+	"$(SANDERS_LINUX_SRC)/scripts/kconfig/merge_config.sh" -m -O "$(SANDERS_LINUX_SRC)" \
 		"$(SANDERS_LINUX_SRC)/.config" $(CURDIR)/configs/sanders-linux.config
 	$(MAKE) -C "$(SANDERS_LINUX_SRC)" ARCH=arm64 CROSS_COMPILE="$(SANDERS_CROSS)" olddefconfig
+	@for c in CONFIG_QRTR=y CONFIG_QCOM_SYSMON=y CONFIG_QCOM_MDT_LOADER=y \
+		CONFIG_QCOM_IPA2_LITE=m CONFIG_RMNET=m; do \
+		grep -qx "$$c" "$(SANDERS_LINUX_SRC)/.config" || { \
+			echo "error: $$c not in the merged kernel config" >&2; exit 1; }; \
+	done
 	$(MAKE) -C "$(SANDERS_LINUX_SRC)" ARCH=arm64 CROSS_COMPILE="$(SANDERS_CROSS)" \
 		-j$$(nproc 2>/dev/null || echo 4) \
 		Image.gz qcom/$(SANDERS_DTB_NAME) $(SANDERS_KOS)
@@ -898,9 +904,25 @@ lin0-sanders-root.img: $(SANDERS_ROOT_TAR) pkg/sanders/init \
 	ls -lh $@; \
 	echo "root label lin0root, 256 MiB, from $(SANDERS_ROOT_TAR)"
 
+# Same shape as the other platforms' tarballs: the root image's tree,
+# with the kernel, dtb and extlinux in /boot and the modules in
+# /lib/modules (init copies them from the cache partition at boot).
+rootfs-sanders.tar.gz: lin0-sanders-cache.img lin0-sanders-root.img
+	@set -e; \
+	t=build/sanders/tar; \
+	rm -rf $$t; \
+	mkdir -p $$t/boot $$t/lib/modules; \
+	cp -a build/sanders/root/. $$t/; \
+	rm -rf $$t/lost+found; \
+	cp -a build/sanders/cache/Image.gz build/sanders/cache/$(SANDERS_DTB_NAME) \
+		build/sanders/cache/extlinux $$t/boot/; \
+	cp -a build/sanders/cache/modules/. $$t/lib/modules/; \
+	tar czf $@ --owner=0 --group=0 --numeric-owner -C $$t .; \
+	ls -lh $@
+
 sanders-cache: lin0-sanders-cache.img
 sanders-root: lin0-sanders-root.img
-sanders: lin0-sanders-cache.img lin0-sanders-root.img
+sanders: lin0-sanders-cache.img lin0-sanders-root.img rootfs-sanders.tar.gz
 
 # --- meta -------------------------------------------------------------------
 
