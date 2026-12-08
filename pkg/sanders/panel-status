@@ -43,6 +43,19 @@ sample_cpu() {
 	PREV_TOTAL=$PREV_TOTAL_NOW
 }
 
+# if_addr IFACE 4|6: first address as addr/prefix (IPv6 skips link-local).
+# toybox ip fails ("Invalid link") on any listing once an rmnet link
+# exists, so prefer the ifaddr helper (getifaddrs).
+if_addr() {
+	if command -v ifaddr >/dev/null 2>&1; then
+		ifaddr "$1" "$2" 2>/dev/null
+	elif [ "$2" = 6 ]; then
+		ip addr show "$1" 2>/dev/null | awk '/inet6 / && $2 !~ /^fe80/ { print $2; exit }'
+	else
+		ip addr show "$1" 2>/dev/null | awk '/inet / { print $2; exit }'
+	fi
+}
+
 draw() {
 	sample_cpu
 	set -- $(cut -d. -f1 /proc/uptime)
@@ -92,7 +105,7 @@ draw() {
 
 	if [ -d /sys/class/net/wlan0 ]; then
 		wst=$(cat /sys/class/net/wlan0/operstate 2>/dev/null)
-		wip=$(ip addr show wlan0 2>/dev/null | awk '/inet / { print $2; exit }')
+		wip=$(if_addr wlan0 4)
 		WIFI="wlan0 $wst"
 		[ -n "$wip" ] && WIFI="$WIFI  $wip"
 	else
@@ -111,14 +124,16 @@ draw() {
 		esac
 	done
 
-	# Optional key=value file written when a data session is up:
-	# apn= radio= reg= rssi= rsrp= rsrq=
+	# key=value file that ipa-session refreshes while a data session is up
+	# (qmi-online panel): apn= operator= radio= reg= rssi= rsrp= rsrq= snr=
 	APN=-
 	RADIO=-
 	REG=
 	RSSI=
 	RSRP=
 	RSRQ=
+	SNR=
+	OPER=
 	if [ -r /run/modem.status ]; then
 		while read -r line; do
 			case $line in
@@ -128,23 +143,34 @@ draw() {
 			rssi=*) RSSI=${line#rssi=} ;;
 			rsrp=*) RSRP=${line#rsrp=} ;;
 			rsrq=*) RSRQ=${line#rsrq=} ;;
+			snr=*) SNR=${line#snr=} ;;
+			operator=*) OPER=${line#operator=} ;;
 			esac
 		done < /run/modem.status
 	fi
-	if [ -n "$REG" ]; then
-		RADIO="$RADIO $REG"
-	fi
+	# The modem sends only MCC-MNC when the network gives no name.
+	case $OPER in
+	724-06|724-10|724-11|724-23) OPER=Vivo ;;
+	724-02|724-03|724-04) OPER=TIM ;;
+	724-05) OPER=Claro ;;
+	724-16|724-24|724-31) OPER=Oi ;;
+	esac
+	[ -n "$OPER" ] && RADIO="$OPER $RADIO"
+	[ -n "$REG" ] && RADIO="$RADIO $REG"
 	SIG=-
 	if [ -n "$RSRP" ] || [ -n "$RSRQ" ] || [ -n "$RSSI" ]; then
 		SIG=
 		[ -n "$RSRP" ] && SIG="$SIG rsrp $RSRP"
 		[ -n "$RSRQ" ] && SIG="$SIG rsrq $RSRQ"
 		[ -n "$RSSI" ] && SIG="$SIG rssi $RSSI"
+		[ -n "$SNR" ] && SIG="$SIG snr $SNR"
 		SIG=${SIG# }
 	fi
 
 	MIF=
-	for cand in /sys/class/net/rmnet_ipa* /sys/class/net/rmnet* /sys/class/net/wwan*; do
+	# The address lives on the rmnet mux link (rmnet0), not on the IPA
+	# device (rmnet_ipa0), so try the links first.
+	for cand in /sys/class/net/rmnet[0-9]* /sys/class/net/rmnet_data* /sys/class/net/wwan* /sys/class/net/rmnet_ipa*; do
 		[ -d "$cand" ] || continue
 		base=$(basename "$cand")
 		case $base in
@@ -171,7 +197,7 @@ draw() {
 			;;
 		esac
 		MODEM="$MODEM $MIF $mst"
-		IPV6=$(ip addr show "$MIF" 2>/dev/null | awk '/inet6 / && $2 !~ /^fe80/ { print $2; exit }')
+		IPV6=$(if_addr "$MIF" 6)
 		[ -n "$IPV6" ] || IPV6=-
 		rx=$(cat /sys/class/net/$MIF/statistics/rx_bytes 2>/dev/null)
 		tx=$(cat /sys/class/net/$MIF/statistics/tx_bytes 2>/dev/null)
@@ -195,7 +221,7 @@ draw() {
 
 	if [ -d /sys/class/net/usb0 ]; then
 		uop=$(cat /sys/class/net/usb0/operstate 2>/dev/null)
-		uip=$(ip addr show usb0 2>/dev/null | awk '/inet / { print $2; exit }')
+		uip=$(if_addr usb0 4)
 		USB="$uop"
 		[ -n "$uip" ] && USB="$USB  $uip"
 	else
@@ -233,6 +259,7 @@ LOGO
 		echo
 		printf '%-8s %s\n' wifi "$WIFI"
 		printf '%-8s %s\n' modem "$MODEM"
+		printf '%-8s %s\n' network "$RADIO"
 		printf '%-8s %s\n' apn "$APN"
 		printf '%-8s %s\n' signal "$SIG"
 		printf '%-8s %s\n' ipv6 "$IPV6"

@@ -2,6 +2,11 @@
 # Bring up mobile data on sanders (kernel 7.3, ipa2-lite): start the modem,
 # open rmnet_ipa0 once the IPA handshake is done, wait for WDS, put the
 # modem online, then the IPv6 call on rmnet0 (qmi-wds6, QMAP).
+# A fresh root image ships the C tools as sources in /src.
+for t in qmi-online qmi-wds6 ifaddr; do
+	[ -x /bin/$t ] || [ ! -r /src/$t.c ] ||
+		tcc -B/lib/tcc -I/include -O2 -o /bin/$t /src/$t.c
+done
 modem-start >/dev/null 2>&1
 for i in $(seq 1 30); do ip link set rmnet_ipa0 up 2>/dev/null && break; sleep 2; done
 for i in $(seq 1 30); do qrtr-lookup | grep -q "Wireless Data Service" && break; sleep 2; done
@@ -10,3 +15,20 @@ rm -f /var/log/wds-stats.txt
 qmi-online >/dev/null 2>&1
 QMI_AGG=5 qmi-wds6 > /var/log/wds6.txt 2>&1
 grep -E "start-network|address:" /var/log/wds6.txt
+
+# Keep /run/modem.status (read by panel-status) current while the call is up.
+apn=$(sed -n 's/^ipv6-only apn \([^ ]*\).*/\1/p' /var/log/wds6.txt)
+if ! { [ -r /run/modem-status.pid ] && kill -0 "$(cat /run/modem-status.pid)" 2>/dev/null; }; then
+	(
+		while :; do
+			if [ -d /sys/class/net/rmnet0 ]; then
+				{ echo "apn=${apn:--}"; qmi-online panel | grep =; } > /run/modem.status.new 2>/dev/null &&
+					mv /run/modem.status.new /run/modem.status
+			else
+				rm -f /run/modem.status
+			fi
+			sleep 15
+		done
+	) </dev/null >/dev/null 2>&1 &
+	echo $! > /run/modem-status.pid
+fi

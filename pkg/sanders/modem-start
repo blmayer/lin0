@@ -1,0 +1,121 @@
+#!/bin/sh
+# Bring up the msm8953 modem. rmtfs and tqftpserv must be listening
+# before the remoteproc is started. Safe to run again: modules and
+# daemons that are already up are left alone.
+export PATH=/bin
+rel=$(uname -r)
+base=/lib/modules/$rel/kernel
+log=/var/log/modem-start.log
+
+say() {
+	echo "modem-start: $*" >/dev/kmsg
+	echo "$*" >>"$log"
+}
+
+mkdir -p /mnt/fsg /mnt/persist /dev/disk/by-partlabel /var/lib/tqftpserv /var/log
+
+grep -q ' /mnt/fsg ' /proc/mounts || mount -o ro /dev/mmcblk0p29 /mnt/fsg \
+	|| say "fsg mount failed"
+grep -q ' /mnt/persist ' /proc/mounts || mount /dev/mmcblk0p30 /mnt/persist \
+	|| say "persist mount failed"
+
+ln -sfn /dev/mmcblk0p27 /dev/disk/by-partlabel/modemst1
+ln -sfn /dev/mmcblk0p28 /dev/disk/by-partlabel/modemst2
+ln -sfn /dev/mmcblk0p20 /dev/disk/by-partlabel/fsc
+ln -sfn /dev/mmcblk0p29 /dev/disk/by-partlabel/fsg
+
+if [ ! -f /var/lib/tqftpserv/shob.bin ]; then
+	cp -a /mnt/persist/rfs/msm/mpss/. /var/lib/tqftpserv/ \
+		|| say "persist copy failed"
+fi
+
+load() {
+	ko=$1
+	name=${ko##*/}
+	name=${name%.ko}
+	mod=$(echo "$name" | tr '-' '_')
+	if grep -q "^$mod " /proc/modules 2>/dev/null; then
+		return 0
+	fi
+	if [ ! -f "$ko" ]; then
+		say "missing $ko"
+		return 1
+	fi
+	if insmod "$ko" 2>>"$log"; then
+		say "loaded $name"
+	else
+		say "insmod $name failed"
+		return 1
+	fi
+}
+
+load "$base/drivers/soc/qcom/rmtfs_mem.ko" || exit 1
+load "$base/drivers/net/ethernet/qualcomm/rmnet/rmnet.ko" || exit 1
+load "$base/drivers/net/ipa/ipa.ko" || exit 1
+load "$base/drivers/remoteproc/qcom_q6v5_mss.ko" || exit 1
+
+if ! ps | grep -v grep | grep -q tqftpserv; then
+	tqftpserv >>/var/log/tqftpserv.log 2>&1 &
+fi
+if ! ps | grep -v grep | grep -q '[r]mtfs'; then
+	rmtfs -v -P >>/var/log/rmtfs.log 2>&1 &
+fi
+
+i=0
+ok=0
+while [ "$i" -lt 20 ]; do
+	if qrtr-lookup 2>/dev/null | grep -q ' 14 '; then
+		ok=1
+		break
+	fi
+	i=$((i + 1))
+	sleep 1
+done
+if [ "$ok" -ne 1 ]; then
+	say "rmtfs not registered"
+	exit 1
+fi
+
+modem=
+for d in /sys/class/remoteproc/remoteproc*; do
+	name=$(cat "$d/name" 2>/dev/null || true)
+	case "$name" in
+	*4080000*) modem=$d ;;
+	esac
+done
+if [ -z "$modem" ]; then
+	say "no modem remoteproc"
+	exit 1
+fi
+# The handshake creates rmnet_ipa0 a couple of seconds after the
+# remoteproc reports running. It stays IFF_DOWN until something
+# opens it, which is what the status screen was showing.
+bring_ipa_up() {
+	i=0
+	while [ "$i" -lt 15 ]; do
+		if [ -d /sys/class/net/rmnet_ipa0 ]; then
+			if ip link set rmnet_ipa0 up; then
+				say "rmnet_ipa0 up"
+			else
+				say "rmnet_ipa0 up failed"
+			fi
+			return
+		fi
+		i=$((i + 1))
+		sleep 1
+	done
+	say "rmnet_ipa0 did not appear"
+}
+
+state=$(cat "$modem/state")
+if [ "$state" != running ]; then
+	if echo start >"$modem/state"; then
+		say "state $(cat "$modem/state")"
+	else
+		say "start failed"
+		exit 1
+	fi
+else
+	say "already running"
+fi
+bring_ipa_up

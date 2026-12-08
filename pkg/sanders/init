@@ -1,0 +1,144 @@
+#!/bin/sh
+# Sanders PID 1, same shape as lin0: stay init, no systemd, no switch_root.
+# The kernel has already mounted userdata (mmcblk0p54). This script brings
+# up the USB gadget and Dropbear, then sits on getty.
+
+export PATH=/bin
+
+# toybox poweroff/reboot/halt signal init. getty must not be PID 1.
+trap 'sync; poweroff -f' USR2
+trap 'sync; reboot -f' TERM
+trap 'sync; halt -f' USR1
+
+mount -o remount,rw / 2>/dev/null || true
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t tmpfs tmpfs /run
+mount -t tmpfs tmpfs /var/run
+mount -t tmpfs tmpfs /tmp
+mount -t devtmpfs -o mode=1777 devtmpfs /dev
+mkdir -p /dev/pts /dev/shm /sys/kernel/config /boot /var/log
+mount -t devpts devpts -o gid=5,mode=0620 /dev/pts
+mount -t tmpfs tmpfs /dev/shm
+chmod 1777 /dev/shm /tmp
+mount -t configfs none /sys/kernel/config
+
+# cache (mmcblk0p52) is the ext2 disk lk2nd boots from. There is no
+# vfat /dev/mmcblk0p1 on this phone.
+mount -t ext2 -o rw,noatime /dev/mmcblk0p52 /boot || true
+
+[ -s /etc/hostname ] && hostname -F /etc/hostname
+
+echo "sanders init: usb gadget" > /dev/kmsg
+
+G=/sys/kernel/config/usb_gadget/g1
+UDC=""
+i=0
+while [ "$i" -lt 20 ]; do
+	UDC=$(ls /sys/class/udc 2>/dev/null | head -n 1)
+	[ -n "$UDC" ] && break
+	i=$((i + 1))
+	sleep 1
+done
+
+if [ -n "$UDC" ]; then
+	mkdir -p "$G/strings/0x409" "$G/configs/c.1/strings/0x409" \
+		"$G/functions/ecm.usb0" "$G/functions/acm.usb0"
+	echo 0x1d6b > "$G/idVendor"
+	echo 0x0104 > "$G/idProduct"
+	echo 0x0100 > "$G/bcdDevice"
+	echo 0x0200 > "$G/bcdUSB"
+	echo lk2nd > "$G/strings/0x409/manufacturer"
+	echo sanders-proofoflife > "$G/strings/0x409/product"
+	echo 0001 > "$G/strings/0x409/serialnumber"
+	echo CDC > "$G/configs/c.1/strings/0x409/configuration"
+	echo 250 > "$G/configs/c.1/MaxPower"
+	# ECM before ACM. The other order leaves ethernet transmit stuck.
+	echo 02:11:22:33:44:55 > "$G/functions/ecm.usb0/host_addr"
+	echo 02:55:44:33:22:11 > "$G/functions/ecm.usb0/dev_addr"
+	ln -s "$G/functions/ecm.usb0" "$G/configs/c.1/"
+	ln -s "$G/functions/acm.usb0" "$G/configs/c.1/"
+	echo "$UDC" > "$G/UDC" || echo "sanders init: UDC bind failed" > /dev/kmsg
+fi
+
+i=0
+while [ "$i" -lt 10 ]; do
+	[ -d /sys/class/net/usb0 ] && [ -c /dev/ttyGS0 ] && break
+	i=$((i + 1))
+	sleep 1
+done
+
+if [ -d /sys/class/net/usb0 ]; then
+	ip link set usb0 up
+	ip addr add 10.42.0.2/24 dev usb0 && \
+		echo "sanders init: usb0 10.42.0.2/24" > /dev/kmsg
+else
+	echo "sanders init: usb0 did not appear" > /dev/kmsg
+fi
+
+if [ -x /bin/dropbear ]; then
+	dropbear -E -F -R -p 22 >>/var/log/dropbear.log 2>&1 &
+fi
+
+# Wi-Fi and the modem request firmware at probe. As modules, that happens
+# here, after the root filesystem is mounted. The kos ride on the cache
+# partition until they have been copied onto the root disk.
+rel=$(uname -r)
+if [ ! -e "/lib/modules/$rel/kernel/drivers/remoteproc/qcom_wcnss_pil.ko" ] \
+	&& [ -d "/boot/modules/$rel" ]; then
+	mkdir -p /lib/modules
+	cp -R "/boot/modules/$rel" /lib/modules/ \
+		|| echo "sanders init: module copy failed" >/dev/kmsg
+fi
+# This toybox has a modprobe symlink but not the applet. loadmod is a
+# static finit_module helper carried on the cache partition.
+if [ ! -x /bin/loadmod ] && [ -f /boot/loadmod ]; then
+	cp /boot/loadmod /bin/loadmod && chmod 755 /bin/loadmod
+fi
+base=/lib/modules/$rel/kernel
+for ko in \
+	$base/drivers/remoteproc/qcom_wcnss_pil.ko \
+	$base/drivers/net/wireless/ath/wcn36xx/wcn36xx.ko
+do
+	name=${ko##*/}
+	if [ -x /bin/loadmod ] && /bin/loadmod "$ko" 2>>/var/log/modules.log; then
+		echo "sanders init: loaded $name" >/dev/kmsg
+	else
+		echo "sanders init: $name failed" >/dev/kmsg
+	fi
+done
+
+# Probe records default-brightness but does not write it. The chip
+# stays at the bootloader's 4095 until this store.
+echo 512 > /sys/class/backlight/backlight/brightness
+echo 0 > /sys/class/graphics/fb0/blank
+if [ -x /bin/sanders-status ]; then
+	/bin/sanders-status >/var/log/status.log 2>&1 </dev/null &
+fi
+
+dmesg -n 1
+
+(
+	while true; do
+		if [ -c /dev/ttyGS0 ]; then
+			getty 115200 ttyGS0 vt220
+		else
+			sleep 2
+		fi
+	done
+) &
+
+# The modem is started from the shell, not here. Loading IPA during
+# boot has wedged the machine.
+
+# Serve the restored home. Plain on 2000, TLS on 443.
+if [ -x /home/lebenswelt/.local/bin/servrian ]; then
+	PORT=2000 /home/lebenswelt/.local/bin/servrian -r /home/lebenswelt/ \
+		>/var/log/servrian-2000.log 2>&1 &
+	PORT=443 /home/lebenswelt/.local/bin/servrian -r /home/lebenswelt/ \
+		-c /etc/letsencrypt/live/terminal.pink/fullchain.pem \
+		-k /etc/letsencrypt/live/terminal.pink/privkey.pem \
+		>/var/log/servrian-443.log 2>&1 &
+fi
+
+/bin/panel-status

@@ -37,7 +37,7 @@ ROOTFS_TLS_LIBS := $(ROOTFS_LIBBEARSSL) $(ROOTFS_LIBTLS)
 ROOTFS_TLS_HDRS := rootfs/include/tls.h rootfs/include/bearssl.h
 
 # Platforms that have configs/<name>-{linux,toybox}.config
-PLATFORMS  := x86_64 x86_64-generic hpelitedesk pinebookpro rpi3bplus rpi-cm5io m1mac rpizero radxacm5io
+PLATFORMS  := x86_64 x86_64-generic hpelitedesk pinebookpro rpi3bplus rpi-cm5io m1mac rpizero radxacm5io sanders
 AARCH64_PLATS := radxacm5io rpi3bplus pinebookpro rpi-cm5io m1mac
 
 HOST_ARCH := $(shell uname -m)
@@ -60,6 +60,28 @@ RADXA_BUILDER    := lin0-radxacm5io-builder:latest
 RADXA_ROOT_LABEL := lin0root
 RADXA_ROOT_UUID  := a1ce5ba1-b0fe-43c3-b85c-eca170319b83
 RADXA_CMN        := console=tty0 rootwait rw init=/bin/init
+
+# Sanders kernel is msm8953-mainline (mainline 7.3 plus msm8953 work,
+# including the ipa2-lite IPA v2.6L driver) plus patches/linux-sanders-*.patch:
+#   git clone --depth 1 -b $(SANDERS_LINUX_BRANCH) $(SANDERS_LINUX_GIT) ../msm8953-linux
+# Set SANDERS_IMAGE/SANDERS_DTB/SANDERS_MODULES to pack images from an
+# already built tree.
+SANDERS_LINUX_GIT    := https://github.com/msm8953-mainline/linux
+SANDERS_LINUX_BRANCH := barni2000/7.3/develop
+SANDERS_LINUX_SRC ?= $(CURDIR)/../msm8953-linux
+SANDERS_CROSS     ?= aarch64-linux-gnu-
+SANDERS_DTB_NAME  := msm8953-motorola-sanders.dtb
+SANDERS_RELEASE   ?= 7.3.0
+# Modules init and modem-start load; everything else is built in.
+SANDERS_KOS := drivers/remoteproc/qcom_wcnss_pil.ko \
+	drivers/remoteproc/qcom_q6v5_mss.ko \
+	drivers/net/wireless/ath/wcn36xx/wcn36xx.ko \
+	drivers/soc/qcom/rmtfs_mem.ko \
+	drivers/net/ethernet/qualcomm/rmnet/rmnet.ko \
+	drivers/net/ipa2-lite/ipa2-lite.ko
+SANDERS_PATCHES   := $(sort $(wildcard patches/linux-sanders-*.patch))
+SANDERS_ROOT_TAR  := $(firstword $(wildcard www/rootfs-arm64.tar.gz) $(wildcard rootfs-arm64.tar.gz))
+SANDERS_CMDLINE   := console=tty0 console=ttyMSM0,115200n8 earlycon ignore_loglevel printk.time=1 printk.devkmsg=on panic=0 msm.modeset=0 clk_ignore_unused fbcon=font:TER16x32 root=/dev/mmcblk0p54 rootwait rw rootfstype=ext4 init=/bin/init
 
 MUSL_ARCH = $(if $(filter $(PLATFORM),$(AARCH64_PLATS)),aarch64,$(if $(filter rpizero,$(PLATFORM)),arm,$(if $(filter hpelitedesk x86_64-generic,$(PLATFORM)),x86_64,$(PLATFORM))))
 MUSL_LDSONAME := ld-musl-$(MUSL_ARCH).so.1
@@ -495,7 +517,7 @@ post-install-$(1): skeleton-chroot rootfs-home-pkg
 	@$(MAKE) rootfs-home-pkg
 	$(finish_rootfs)
 endef
-$(foreach p,$(filter-out radxacm5io,$(PLATFORMS)),$(eval $(call POST_INSTALL_RULE,$(p))))
+$(foreach p,$(filter-out radxacm5io sanders,$(PLATFORMS)),$(eval $(call POST_INSTALL_RULE,$(p))))
 
 # --- platform tarballs ------------------------------------------------------
 
@@ -526,7 +548,7 @@ force-platform-$(1):
 	@$(MAKE) PLATFORM=$(1) post-install-$(1)
 	$(if $(filter-out x86_64,$(1)),@$(MAKE) PLATFORM=$(1) rootfs-home-pkg)
 endef
-$(foreach p,$(filter-out radxacm5io x86_64-generic,$(PLATFORMS)),$(eval $(call PLAT_RULE,$(p))))
+$(foreach p,$(filter-out radxacm5io x86_64-generic sanders,$(PLATFORMS)),$(eval $(call PLAT_RULE,$(p))))
 
 # --- x86_64-generic (userland + kernel for PCs and VMs) ---------------------
 #
@@ -743,6 +765,142 @@ radxacm5io: radxacm5io-img
 	cd rootfs && tar czf $(CURDIR)/rootfs-radxacm5io.tar.gz .
 	@ls -lh lin0-radxacm5io.img rootfs-radxacm5io.tar.gz
 	@echo "Flash: rkdeveloptool wl 0 lin0-radxacm5io.img"
+
+# --- sanders (Moto G5s Plus): kernel, modules, cache image, root image ------
+# Kernel config is configs/sanders-linux.config. Flash commands are in the README.
+
+.PHONY: sanders sanders-kernel sanders-modules sanders-cache sanders-root
+
+build/sanders/.patched: $(SANDERS_PATCHES)
+	@test -d "$(SANDERS_LINUX_SRC)" || { \
+		echo "error: kernel tree not found: $(SANDERS_LINUX_SRC)" >&2; exit 1; }
+	@if [ ! -f "$(SANDERS_LINUX_SRC)/arch/arm64/boot/dts/qcom/$(SANDERS_DTB_NAME:.dtb=.dts)" ]; then \
+		test -n "$(SANDERS_PATCHES)" || { \
+			echo "error: no patches/linux-sanders-*.patch" >&2; exit 1; }; \
+		for p in $(SANDERS_PATCHES); do \
+			echo "==> patch $$p"; \
+			patch -d "$(SANDERS_LINUX_SRC)" -p1 < "$$p"; \
+		done; \
+	fi
+	@test -f "$(SANDERS_LINUX_SRC)/arch/arm64/boot/dts/qcom/$(SANDERS_DTB_NAME:.dtb=.dts)"
+	mkdir -p $(dir $@)
+	touch $@
+
+build/sanders/.kernel: configs/sanders-linux.config build/sanders/.patched
+	@echo "==> linux (sanders) $(SANDERS_LINUX_SRC)"
+	$(MAKE) -C "$(SANDERS_LINUX_SRC)" ARCH=arm64 CROSS_COMPILE="$(SANDERS_CROSS)" defconfig
+	"$(SANDERS_LINUX_SRC)/scripts/kconfig/merge_config.sh" -m \
+		"$(SANDERS_LINUX_SRC)/.config" $(CURDIR)/configs/sanders-linux.config
+	$(MAKE) -C "$(SANDERS_LINUX_SRC)" ARCH=arm64 CROSS_COMPILE="$(SANDERS_CROSS)" olddefconfig
+	$(MAKE) -C "$(SANDERS_LINUX_SRC)" ARCH=arm64 CROSS_COMPILE="$(SANDERS_CROSS)" \
+		-j$$(nproc 2>/dev/null || echo 4) \
+		Image.gz qcom/$(SANDERS_DTB_NAME) $(SANDERS_KOS)
+	mkdir -p $(dir $@)
+	touch $@
+
+sanders-kernel: build/sanders/.kernel
+
+# Stage $(SANDERS_KOS) and write modules.dep. Release string is the
+# built kernel's, unless SANDERS_IMAGE is set.
+build/sanders/release: build/sanders/.kernel
+	@command -v depmod >/dev/null || { echo "error: need depmod" >&2; exit 1; }
+	@set -e; \
+	rel=$$(cat "$(SANDERS_LINUX_SRC)/include/config/kernel.release"); \
+	src="$(SANDERS_LINUX_SRC)"; \
+	base=build/sanders/depmod/lib/modules/$$rel; \
+	rm -rf build/sanders/depmod build/sanders/modules; \
+	for ko in $(SANDERS_KOS); do \
+		mkdir -p $$base/kernel/$$(dirname $$ko); \
+		cp $$src/$$ko $$base/kernel/$$ko; \
+	done; \
+	cp $$src/modules.order $$src/modules.builtin $$src/modules.builtin.modinfo $$base/ 2>/dev/null || true; \
+	depmod -b build/sanders/depmod $$rel; \
+	mkdir -p build/sanders/modules; \
+	cp -a $$base build/sanders/modules/$$rel; \
+	printf '%s\n' $$rel > $@
+
+sanders-modules: build/sanders/release
+
+ifeq ($(SANDERS_IMAGE),)
+lin0-sanders-cache.img: build/sanders/release
+	@command -v mke2fs >/dev/null || { echo "error: need mke2fs" >&2; exit 1; }
+	@set -e; \
+	rel=$$(cat build/sanders/release); \
+	image="$(SANDERS_LINUX_SRC)/arch/arm64/boot/Image.gz"; \
+	dtb="$(SANDERS_LINUX_SRC)/arch/arm64/boot/dts/qcom/$(SANDERS_DTB_NAME)"; \
+	mods=build/sanders/modules/$$rel; \
+	stage=build/sanders/cache; \
+	rm -rf $$stage; \
+	mkdir -p $$stage/extlinux $$stage/boot/extlinux $$stage/modules; \
+	cp -a $$mods $$stage/modules/$$rel; \
+	cp $$image $$stage/Image.gz; \
+	cp $$image $$stage/boot/Image.gz; \
+	cp $$dtb $$stage/$(SANDERS_DTB_NAME); \
+	cp $$dtb $$stage/boot/$(SANDERS_DTB_NAME); \
+	printf '%s\n' 'timeout 1' 'default lin0' '' 'label lin0' \
+		'    linux /Image.gz' '    fdt /$(SANDERS_DTB_NAME)' \
+		'    append $(SANDERS_CMDLINE)' > $$stage/extlinux/extlinux.conf; \
+	cp $$stage/extlinux/extlinux.conf $$stage/boot/extlinux/extlinux.conf; \
+	rm -f $@; \
+	truncate -s 256M $@; \
+	mke2fs -t ext2 -F -L boot -d $$stage $@ >/dev/null; \
+	ls -lh $@; \
+	echo "cache label boot, 256 MiB, kernel release $$rel"
+else
+lin0-sanders-cache.img: $(SANDERS_IMAGE) $(SANDERS_DTB) $(SANDERS_MODULES)/modules.dep
+	@command -v mke2fs >/dev/null || { echo "error: need mke2fs" >&2; exit 1; }
+	@set -e; \
+	rel="$(SANDERS_RELEASE)"; \
+	stage=build/sanders/cache; \
+	rm -rf $$stage; \
+	mkdir -p $$stage/extlinux $$stage/boot/extlinux $$stage/modules; \
+	cp -a "$(SANDERS_MODULES)" $$stage/modules/$$rel; \
+	cp "$(SANDERS_IMAGE)" $$stage/Image.gz; \
+	cp "$(SANDERS_IMAGE)" $$stage/boot/Image.gz; \
+	cp "$(SANDERS_DTB)" $$stage/$(SANDERS_DTB_NAME); \
+	cp "$(SANDERS_DTB)" $$stage/boot/$(SANDERS_DTB_NAME); \
+	printf '%s\n' 'timeout 1' 'default lin0' '' 'label lin0' \
+		'    linux /Image.gz' '    fdt /$(SANDERS_DTB_NAME)' \
+		'    append $(SANDERS_CMDLINE)' > $$stage/extlinux/extlinux.conf; \
+	cp $$stage/extlinux/extlinux.conf $$stage/boot/extlinux/extlinux.conf; \
+	rm -f $@; \
+	truncate -s 256M $@; \
+	mke2fs -t ext2 -F -L boot -d $$stage $@ >/dev/null; \
+	ls -lh $@; \
+	echo "cache label boot, 256 MiB, kernel release $$rel"
+endif
+
+SANDERS_SRCS := pkg/sanders/qmi-online.c pkg/sanders/qmi-wds6.c pkg/sanders/ifaddr.c
+
+lin0-sanders-root.img: $(SANDERS_ROOT_TAR) pkg/sanders/init \
+		pkg/sanders/panel-status pkg/sanders/modem-start \
+		pkg/sanders/ipa-session $(SANDERS_SRCS)
+	@test -n "$(SANDERS_ROOT_TAR)" || { \
+		echo "error: missing www/rootfs-arm64.tar.gz" >&2; exit 1; }
+	@command -v mke2fs >/dev/null || { echo "error: need mke2fs" >&2; exit 1; }
+	@set -e; \
+	stage=build/sanders/root; \
+	rm -rf $$stage; \
+	mkdir -p $$stage; \
+	tar xzf "$(SANDERS_ROOT_TAR)" -C $$stage --strip-components=1; \
+	install -m 0755 pkg/sanders/init $$stage/bin/init; \
+	install -m 0755 pkg/sanders/panel-status $$stage/bin/panel-status; \
+	install -m 0755 pkg/sanders/modem-start $$stage/bin/modem-start; \
+	install -m 0755 pkg/sanders/ipa-session $$stage/bin/ipa-session; \
+	mkdir -p $$stage/src; \
+	for c in $(SANDERS_SRCS); do install -m 0644 $$c $$stage/src/; done; \
+	rm -rf $$stage/tmp; \
+	mkdir -p $$stage/tmp $$stage/proc $$stage/sys $$stage/dev $$stage/run $$stage/var/log; \
+	chmod 1777 $$stage/tmp; \
+	rm -f $@; \
+	truncate -s 256M $@; \
+	mke2fs -t ext4 -F -L lin0root -d $$stage $@ >/dev/null; \
+	ls -lh $@; \
+	echo "root label lin0root, 256 MiB, from $(SANDERS_ROOT_TAR)"
+
+sanders-cache: lin0-sanders-cache.img
+sanders-root: lin0-sanders-root.img
+sanders: lin0-sanders-cache.img lin0-sanders-root.img
 
 # --- meta -------------------------------------------------------------------
 

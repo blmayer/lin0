@@ -44,10 +44,11 @@ tarball.
 
 ```sh
 make x86_64        # userland only (no kernel)
-make x86_64-generic       # that userland + Linux 7.2.12 for PCs/VMs
+make x86_64-generic       # that userland + Linux 7.3.8 for PCs/VMs
 make pinebookpro
 make rpizero       # also: make rpizero-img
 make radxacm5io    # rootfs tarball + hybrid disk image
+make sanders       # Moto G5s Plus cache image + root image
 ```
 
 Bare `make` builds the host architecture when that name is a platform
@@ -55,7 +56,9 @@ Bare `make` builds the host architecture when that name is a platform
 the platform list and exits.
 
 On macOS, `make x86_64-generic` and `make radxacm5io` run the compile in Docker.
-Other platforms expect a Linux host (they chroot into the new rootfs).
+`make sanders` packs its images on the host (`mke2fs`); compiling that kernel
+still needs `aarch64-linux-gnu-gcc` and the sanders kernel tree. Other
+platforms expect a Linux host (they chroot into the new rootfs).
 
 Edit `configs/<platform>-*.config`, `etc/*`, or `init`, then rebuild — Make
 only rebuilds what changed.
@@ -90,6 +93,7 @@ have no kernel; the rest do. Raspberry Pi Zero is build-only (not published).
 | rpi cm5 + io board   |  51M | 06bb5b9fdda241a9 | make rpi-cm5io   |
 | radxa cm5 + io       |  27M | 0af2d1501e4e6c82 | make radxacm5io  |
 | rpi zero / zero w    |    — | (local)          | make rpizero     |
+| moto g5s plus        |    — | (local)          | make sanders     |
 +----------------------+------+------------------+------------------+
 ```
 
@@ -119,7 +123,7 @@ name. Kernel name is platform-specific (`vmlinuz`, `Image`, `zImage`, …).
 ### x86_64-generic (kernel + userland)
 
 `make x86_64-generic` builds the same musl/tcc userland as `x86_64` plus the current
-stable kernel (7.2.12) with the usual PC and VM drivers built in (no initrd):
+stable kernel (7.3.8) with the usual PC and VM drivers built in (no initrd):
 AHCI, NVMe, virtio, USB HID/storage, EFI stub, VGA/simpledrm, e1000/e1000e/r8169.
 
 The tarball includes one kernel, `/boot/vmlinuz` (EFI-stub bzImage). There is
@@ -226,17 +230,55 @@ U-Boot offers two root choices: `root=/dev/mmcblk0p3` (eMMC partition 3) and
 `root=LABEL=lin0root`. Pick one from the boot menu if the default does not
 find the rootfs.
 
+## Moto G5s Plus (sanders)
+
+`make sanders` writes two images from the arm64 userland and the sanders
+mainline kernel (`configs/sanders-linux.config` merged onto `defconfig`):
+
+| Output | Purpose |
+| --- | --- |
+| `lin0-sanders-cache.img` | 256 MiB ext2, label `boot`. Kernel, DTB, extlinux, Wi-Fi and modem modules |
+| `lin0-sanders-root.img` | 256 MiB ext4, label `lin0root`. arm64 userland with the sanders init |
+
+The kernel is not this repo's `LINUXVER`. It is msm8953-mainline 7.3
+(`SANDERS_LINUX_BRANCH`, cloned to `../msm8953-linux`) plus
+`patches/linux-sanders-*.patch`: the board dts, a QRTR name-server fix,
+the Tianma and BOE panel drivers, DSI PHY, touchscreen and Wi-Fi fixes.
+Wi-Fi (`qcom_wcnss_pil`, `wcn36xx`), the modem (`qcom_q6v5_mss`,
+`rmtfs_mem`) and mobile data (`ipa2-lite`, `rmnet`) are modules. Init
+copies them off the cache partition after the root disk is mounted.
+The modem is not started from init. `ipa-session` starts it and brings
+up IPv6 mobile data on `rmnet0`; the status screen shows carrier,
+signal and address. See `pkg/sanders/README.md`.
+
+Boot is lk2nd, already installed in the `boot` and `recovery` partitions.
+Those two partitions stay as they are.
+
+### Flash
+
+Motorola robot menu (green android, fastboot). Write cache only:
+
+```sh
+fastboot flash cache lin0-sanders-cache.img
+fastboot reboot
+```
+
+`fastboot flash boot` and `fastboot flash recovery` replace lk2nd. Do not
+run them. The robot menu rejects `fastboot flash userdata`. The root image
+is for a loader that allows it (lk2nd). On a phone that already has the
+lin0 root, the cache image is the update: extlinux mounts `mmcblk0p54`.
+
 ## Build from source
 
 The tree is one Makefile. It fetches musl 1.2.6, TinyCC, toybox, mksh,
 GNU make, BearSSL, and libtls-bearssl, then chroots into the new rootfs
-to self-host tcc. Most platforms also build a kernel (no initrd). Generic
-uses Linux 7.2.12; the others use 6.13.3. Radxa follows Linus’s tree
+to self-host tcc. Most platforms also build a kernel (no initrd), all
+on Linux 7.3.8. Sanders uses msm8953-mainline 7.3. Radxa follows Linus’s tree
 (`RADXA_LINUXVER`, default `master`).
 
 Need a C toolchain on the host (`gcc`, `make`, `bison`, `flex`, `bc`).
-The chroot step needs Linux. On macOS only `x86_64-generic` and `radxacm5io`
-are wired through Docker.
+The chroot step needs Linux. On macOS, `x86_64-generic` and `radxacm5io`
+compile in Docker. `sanders` packs on the host.
 
 ```sh
 git clone https://terminal.pink/lin0
