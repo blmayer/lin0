@@ -11,6 +11,8 @@
 # out a new prefix inside the call. This script dials again after the
 # holder exits, restarts the modem if it crashed and did not recover,
 # and refreshes /run/modem.status (read by panel-status) every 15 s.
+# When the holder ends a call as stalled (connected, but no traffic
+# moving) twice in a row, the modem is restarted before the next dial.
 # There is no RTC, so it also sets the clock over NTP once the call is
 # up (until then TLS sees every certificate as expired) and every hour.
 # Log: /var/log/ipa-session.log; call events: /var/log/wds6-events.txt.
@@ -99,17 +101,12 @@ clock() {
 }
 
 # SMS: incoming messages are stored on the modem (the default route hands
-# them to a listening client and keeps nothing); every minute they are
-# moved to /var/spool/sms/new, one file each. Log: /var/log/sms.log.
-sms_tick=0
+# them to a listening client and keeps nothing). The receiver itself,
+# "qmi-sms watch", runs from lebenswelt's crontab (pkg/sanders/README.md).
+sms_routes=
 sms() {
-	if [ $sms_tick -eq 0 ]; then
-		qmi-sms store >>/var/log/sms.log 2>&1
-	fi
-	if [ $((sms_tick % 4)) -eq 0 ]; then
-		qmi-sms fetch /var/spool/sms >>/var/log/sms.log 2>&1
-	fi
-	sms_tick=$((sms_tick + 1))
+	[ -n "$sms_routes" ] && return
+	qmi-sms store >>/var/log/sms.log 2>&1 && sms_routes=1
 }
 
 status() {
@@ -125,6 +122,7 @@ grep -E "start-network|address:" /var/log/wds6.txt
 (
 	trap 'exit 0' TERM
 	wait=15
+	stalls=0
 	while :; do
 		if alive $HOLDER; then
 			clock
@@ -135,6 +133,22 @@ grep -E "start-network|address:" /var/log/wds6.txt
 			continue
 		fi
 		rm -f /run/modem.status
+		# The holder ends a call that stopped carrying traffic
+		# ("stalled" in the events log). A redial alone did not
+		# bring such a call back, a modem restart did; so after two
+		# stalls in a row, restart the modem before dialing.
+		if tail -n 1 /var/log/wds6-events.txt 2>/dev/null | grep -q stalled; then
+			stalls=$((stalls + 1))
+		else
+			stalls=0
+		fi
+		if [ $stalls -ge 2 ]; then
+			log "data stalled twice, restarting the modem"
+			rp=$(modem_rproc)
+			[ -n "$rp" ] && echo stop > $rp/state 2>/dev/null
+			sleep 3
+			stalls=0
+		fi
 		log "call down, dialing again"
 		if dial; then
 			wait=15

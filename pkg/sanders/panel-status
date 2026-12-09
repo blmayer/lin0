@@ -235,12 +235,13 @@ draw() {
 		PREV_IF=
 	fi
 
-	# Messages qmi-sms fetch saved and nobody has moved out of new/.
+	# Messages qmi-sms watch saved and nobody has moved out of new/.
 	SMS=none
-	set -- /var/spool/sms/new/*
+	smsdir=/home/lebenswelt/.local/share/sms/new
+	set -- $smsdir/*
 	if [ -e "$1" ]; then
-		last=$(ls -t /var/spool/sms/new | head -n 1)
-		from=$(sed -n 's/^From: //p' "/var/spool/sms/new/$last")
+		last=$(ls -t $smsdir | head -n 1)
+		from=$(sed -n 's/^From: //p' "$smsdir/$last")
 		SMS="$# new, last from $from"
 	fi
 

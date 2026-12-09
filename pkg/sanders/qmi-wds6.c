@@ -993,7 +993,10 @@ static int take_ipv6(const uint8_t *buf, int n, int fresh)
  * /var/log/wds-stats.txt every 5 s (one line, so it never grows). tx is uplink the modem received
  * from the AP and sent, rx is downlink from the network.
  */
-static void log_stats(int sock, uint32_t node, uint32_t port, uint16_t txn)
+/* Also hands back the modem's tx_ok/rx_ok (-1 when not reported), which
+ * the holder's stall check uses. */
+static void log_stats(int sock, uint32_t node, uint32_t port, uint16_t txn,
+		      long *tx_ok, long *rx_ok)
 {
 	static const struct { uint8_t t; const char *name; } f[] = {
 		{ 0x10, "tx_ok" }, { 0x11, "rx_ok" }, { 0x12, "tx_err" },
@@ -1004,6 +1007,7 @@ static void log_stats(int sock, uint32_t node, uint32_t port, uint16_t txn)
 	FILE *out;
 	int n, i;
 
+	*tx_ok = *rx_ok = -1;
 	n = put_u32(body, 0x01, 0x3ff);
 	set_timeout(sock, 3);
 	n = transact(sock, node, port, txn, WDS_PKT_STATS, body, n,
@@ -1038,6 +1042,10 @@ static void log_stats(int sock, uint32_t node, uint32_t port, uint16_t txn)
 		for (i = 0; i < (int)(sizeof(f) / sizeof(f[0])); i++)
 			if (f[i].t == t && ln >= 4 && ru32(p) != 0xffffffffu)
 				fprintf(out, " %s %u", f[i].name, ru32(p));
+		if (t == 0x10 && ln >= 4 && ru32(p) != 0xffffffffu)
+			*tx_ok = (long)ru32(p);
+		if (t == 0x11 && ln >= 4 && ru32(p) != 0xffffffffu)
+			*rx_ok = (long)ru32(p);
 		if ((t == 0x19 || t == 0x1a) && ln >= 8)
 			fprintf(out, " %s %u", t == 0x19 ? "tx_bytes" : "rx_bytes",
 				ru32(p));
@@ -1045,6 +1053,23 @@ static void log_stats(int sock, uint32_t node, uint32_t port, uint16_t txn)
 	}
 	fprintf(out, "\n");
 	fclose(out);
+}
+
+static long link_tx_packets(void)
+{
+	char path[128];
+	long v = -1;
+	FILE *f;
+
+	snprintf(path, sizeof(path), "/sys/class/net/%s/statistics/tx_packets",
+		 rmnet_name);
+	f = fopen(path, "r");
+	if (f) {
+		if (fscanf(f, "%ld", &v) != 1)
+			v = -1;
+		fclose(f);
+	}
+	return v;
 }
 
 static void event(const char *msg)
@@ -1110,6 +1135,13 @@ static void hold_client(int sock, uint32_t node, uint32_t port, uint16_t txn)
 	pid_t pid = fork();
 	FILE *f;
 	int down = 0, silent = 0, tick = 0;
+	/* Stall check: a "connected" call can stop carrying traffic. Over each
+	 * 3-minute window, end the call if the AP sent packets that never
+	 * reached the modem, or the modem sent packets and got nothing back.
+	 * An idle link moves none of the counters, so it never trips this. */
+	enum { STALL_TICKS = 36, STALL_MIN = 10 };
+	long w_ap = -1, w_tx = -1, w_rx = -1;
+	int w_start = 0;
 
 	if (pid < 0) {
 		printf("fork: %s\n", strerror(errno));
@@ -1170,7 +1202,34 @@ static void hold_client(int sock, uint32_t node, uint32_t port, uint16_t txn)
 			    take_ipv6(reply, n, 0) == 1)
 				event("new prefix from the network");
 		}
-		log_stats(sock, node, port, txn++);
+		{
+			long tx_ok, rx_ok, ap = link_tx_packets();
+			char msg[160];
+
+			log_stats(sock, node, port, txn++, &tx_ok, &rx_ok);
+			if (st != 2 || ap < 0 || tx_ok < 0 || rx_ok < 0) {
+				w_ap = -1;
+			} else if (w_ap < 0) {
+				w_ap = ap;
+				w_tx = tx_ok;
+				w_rx = rx_ok;
+				w_start = tick;
+			} else if (tick - w_start >= STALL_TICKS) {
+				if (ap - w_ap >= STALL_MIN && tx_ok == w_tx) {
+					snprintf(msg, sizeof(msg), "stalled: %ld packets "
+						 "sent, none reached the modem", ap - w_ap);
+					event(msg);
+					break;
+				}
+				if (tx_ok - w_tx >= STALL_MIN && rx_ok == w_rx) {
+					snprintf(msg, sizeof(msg), "stalled: modem sent "
+						 "%ld packets, got nothing back", tx_ok - w_tx);
+					event(msg);
+					break;
+				}
+				w_ap = -1; /* start the next window */
+			}
+		}
 		sleep(5);
 	}
 	/* Leave nothing that looks connected. */

@@ -57,7 +57,12 @@ only reads: carrier, radio, registration and LTE signal.
 forked holder keeps the call (`/run/qmi-wds6.pid`). Every 5 s it asks
 the modem for the call state and ends when the network has dropped the
 call or the modem stops answering; it then deletes `rmnet0` so nothing
-looks connected. Every 60 s, or when the modem flags reconfiguration,
+looks connected. A call can also stay "connected" while no traffic
+moves: every 3 minutes the holder compares rmnet0's sent packets with
+the modem's `tx_ok`/`rx_ok`, and ends the call as stalled when 10 or more
+packets never reached the modem, or the modem sent 10 or more and got
+nothing back (an idle link moves none of them). After two stalls in a
+row `ipa-session` restarts the modem before dialing. Every 60 s, or when the modem flags reconfiguration,
 it re-reads the address and swaps it on `rmnet0` if the prefix changed
 (the modem makes up a new interface ID on every query, so that part is
 ignored). The
@@ -88,28 +93,55 @@ dovel (SMTP, config and hooks in `~lebenswelt/.config/dovel`) runs the
 same way on 2525, with portfwd relaying 25 to it. Outbound mail is
 DKIM-signed by the `pre-send-terminal.pink` hook (`dkim-sign`, selector
 `default`, `~/dkim.priv`); SMTP AUTH is the `auth-DOMAIN` hook.
-lebenswelt's crontab restarts servrian if it dies and runs
-`update-dns.sh` every minute (it exits early when the address is
-unchanged).
+
+lebenswelt's services start from its crontab, not from init: servrian,
+dovel and the SMS watcher each have a once-a-minute line that starts
+the service unless `pgrep -x -u lebenswelt NAME` finds it, so they come
+up within a minute of boot and again after a crash. `update-dns.sh` also
+runs every minute (it exits early when the address is unchanged). Init
+only does root's part: portfwd and the key permissions. Two toybox crond
+details:
+
+- It skips `@reboot` lines.
+- It reloads only when `/var/spool/cron/crontabs` (the directory) changes;
+  after editing a crontab in place, `touch` the directory.
+
+The crontab sets `HOME=/home/lebenswelt`: the jobs saw `HOME=/` without
+it, which breaks dovel (config through `$HOME`) and the SMS watcher.
 
 ## SMS
 
 `qmi-sms` (`qmi-sms.c`) talks to the modem's messaging service (WMS):
 
 ```sh
+qmi-sms watch                 # wait for messages, save each as it arrives
 qmi-sms list                  # everything stored on the SIM and the modem
 qmi-sms send +5511... 'text'  # UTF-8; long texts go out in parts
-qmi-sms fetch /var/spool/sms  # save received messages, delete them on the modem
+qmi-sms fetch DIR             # save stored messages, delete them on the modem
 qmi-sms routes                # where incoming messages go
 ```
 
-The modem's default routes handed incoming messages to a listening
-client and stored nothing, so with no client they were lost.
-`ipa-session` runs `qmi-sms store` once (store on the modem, notify) and
-`qmi-sms fetch /var/spool/sms` every minute; each message becomes one
-file in `/var/spool/sms/new` (`From:`, `Date:`, optional `Part:`, then
-the text). The status screen counts the files in `new/`; move them
-elsewhere once read. Log: `/var/log/sms.log`. Calls are not supported.
+Receiving is event-driven, as ModemManager does it. The modem's default
+routes handed incoming messages to a listening client and stored
+nothing, so `ipa-session` runs `qmi-sms store` (store on the modem,
+notify) once per boot. `qmi-sms watch` runs as `lebenswelt` from its
+crontab, a line that starts it every minute unless it is already
+running (toybox crond skips `@reboot` lines, so this also covers boot):
+
+```
+* * * * * cd /home/lebenswelt && pgrep -x -u lebenswelt qmi-sms >/dev/null || .local/bin/qmi-sms watch >> log/sms.log 2>&1
+```
+
+The watcher registers for the WMS Event Report (new message indication), fetches
+whatever is already stored, and then sleeps until the modem announces a
+message, which it saves and deletes from the modem. Every 15 minutes it
+looks anyway; if the modem stops answering it exits and cron starts it
+again.
+
+Each message is one file in `$XDG_DATA_HOME/sms/new`, i.e.
+`~lebenswelt/.local/share/sms/new` (`From:`, `Date:`, optional `Part:`,
+then the text). The status screen counts them; move them elsewhere once
+read. Log: `~lebenswelt/log/sms.log`. Calls are not supported.
 
 ## Debugging
 
