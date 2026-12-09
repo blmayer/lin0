@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>lin0 tree dcbf142</title>
+<title>lin0 tree a020511</title>
 <meta name="color-scheme" content="light dark">
 <link rel=icon href=data:,>
 <style>pre{width:52ch;margin:2ch auto;white-space:pre-wrap}a{color:#ff00ff}</style>
@@ -10,15 +10,15 @@
 
 <a href=log.html>log</a> | <a href=tree.html>tree</a> | <a href=refs.html>refs</a>
 
-commit <a href=commit-dcbf142.html>dcbf142</a>
-Add &lt;platform&gt;-pkgs for libnl and wpa_supplicant; pkg/* is opt-in.
+commit <a href=commit-a020511.html>a020511</a>
+Build libnl and wpa_supplicant from the Makefile, not a script.
 
 size    perm    path                                
 ------  ------  ------------------------------------
      6  100644  .dockerignore                       
    224  100644  .gitignore                          
    194  100644  Dockerfile                          
-   41K  100644  Makefile                            
+   43K  100644  Makefile                            
    15K  100644  README.md                           
   160K  100644  configs/hpelitedesk-linux.config    
     7K  100644  configs/hpelitedesk-toybox.config   
@@ -87,7 +87,6 @@ size    perm    path
     3K  100644  pkg/sanders/sntp.c                  
    26M  100644  rootfs-radxacm5io.tar.gz            
    521  100755  scripts/after-boot.sh               
-    2K  100755  scripts/build-pkgs.sh               
     1K  100755  scripts/gen-radxacm5io-linux-config.
     5K  100755  scripts/gpt-resize-p3.py            
     1K  100755  scripts/make-target.sh              
@@ -146,6 +145,7 @@ size    perm    path
     1K  100644  www/commit-56e823a.html             
     1K  100644  www/commit-5816a2d.html             
    90K  100644  www/commit-58d8bd4.html             
+   44K  100644  www/commit-5c2a7c9.html             
     2K  100644  www/commit-5e81d39.html             
   112K  100644  www/commit-5f90acb.html             
     1K  100644  www/commit-680d55c.html             
@@ -217,6 +217,7 @@ size    perm    path
   106K  100644  www/commit-da1a6c9.html             
    804  100644  www/commit-da363df.html             
    702  100644  www/commit-dc30239.html             
+   13K  100644  www/commit-dcbf142.html             
     3K  100644  www/commit-ddeb0a6.html             
     5K  100644  www/commit-e4b76e5.html             
     6K  100644  www/commit-e4e3479.html             
@@ -288,6 +289,7 @@ size    perm    path
    669  100644  www/tree-56e823a.html               
    13K  100644  www/tree-5816a2d.html               
     1K  100644  www/tree-58d8bd4.html               
+   19K  100644  www/tree-5c2a7c9.html               
     1K  100644  www/tree-5e81d39.html               
    19K  100644  www/tree-5f90acb.html               
     1K  100644  www/tree-680d55c.html               
@@ -359,6 +361,7 @@ size    perm    path
    14K  100644  www/tree-da1a6c9.html               
     1K  100644  www/tree-da363df.html               
     1K  100644  www/tree-dc30239.html               
+   19K  100644  www/tree-dcbf142.html               
     1K  100644  www/tree-ddeb0a6.html               
    15K  100644  www/tree-e4b76e5.html               
     3K  100644  www/tree-e4e3479.html               
@@ -374,6 +377,6 @@ size    perm    path
    18K  100644  www/tree-fbb6349.html               
    15K  100644  www/tree-fe76b98.html               
     1K  100644  www/tree-feede66.html               
-   18K  100644  www/tree.html                       
+   19K  100644  www/tree.html                       
    14K  100644  www/wiki.html                       
 </pre>

@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>lin0 a020511</title>
+<meta name="color-scheme" content="light dark">
+<link rel=icon href=data:,>
+<style>pre{width:52ch;margin:2ch auto;white-space:pre-wrap}a{color:#ff00ff}</style>
+<pre>
+<a href=index.html>lin0</a> / <b>commit</b>
+
+<a href=log.html>log</a> | <a href=tree.html>tree</a> | <a href=refs.html>refs</a>
+
+commit a020511
+parent <a href=commit-0fc6e61.html>0fc6e61</a> 
+author Brian Mayer &lt;bleemayer@gmail.com&gt;
+date   2026-12-09T14:29:11-03:00
+
+    Build libnl and wpa_supplicant from the Makefile, not a script.
+
+    scripts/build-pkgs.sh is gone: build/pkgs/ARCH/lib/libnl-3.so and
+    build/pkgs/ARCH/bin/wpa_supplicant are now per-arch make rules (aarch64,
+    arm, x86_64) with the same compilers (PKGS_CC overrides), flags,
+    /lib/libc.so interpreter and Homebrew bison on macOS.
+    
+    Co-Authored-By: Claude Opus 5.5 &lt;noreply@anthropic.com&gt;
+
+<a href=tree-a020511.html>tree</a>
+
+<b>diff</b>
+
+diff --git a/Makefile b/Makefile
+index bef7da1..55b570a 100644
+--- a/Makefile
++++ b/Makefile
+@@ -784,17 +784,47 @@ build/wpa_supplicant-$(WPAVER).tar.gz:
+ build/wpa_supplicant-$(WPAVER)/wpa_supplicant/Makefile: build/wpa_supplicant-$(WPAVER).tar.gz
+ 	tar xf $&lt; -C build
+ 
+-build/pkgs/aarch64/bin/wpa_supplicant \
+-build/pkgs/arm/bin/wpa_supplicant \
+-build/pkgs/x86_64/bin/wpa_supplicant: \
+-		build/libnl-$(LIBNLVER)/configure \
+-		build/wpa_supplicant-$(WPAVER)/wpa_supplicant/Makefile \
+-		configs/wpa_supplicant.config scripts/build-pkgs.sh
+-	@set -e; \
+-	arch=$$(basename $$(dirname $$(dirname $@))); \
+-	prefix=$(CURDIR)/build/pkgs/$$arch; \
+-	mkdir -p $$prefix; \
+-	scripts/build-pkgs.sh $$arch $$prefix
++# Musl cross compilers; PKGS_CC overrides. x86_64 prefers the musl-gcc
++# wrapper in rootfs/ when that exists.
++pkgs_cc_aarch64 = $(or $(PKGS_CC),aarch64-linux-musl-gcc)
++pkgs_cc_arm     = $(or $(PKGS_CC),arm-linux-musleabi-gcc)
++pkgs_cc_x86_64  = $(or $(PKGS_CC),$(if $(wildcard rootfs/bin/musl-gcc),$(CURDIR)/rootfs/bin/musl-gcc,x86_64-linux-musl-gcc))
++PKGS_JOBS := $(shell getconf _NPROCESSORS_ONLN 2&gt;/dev/null || echo 2)
++# lin0's dynamic linker is /lib/libc.so, not ld-musl-*.so.1.
++PKGS_LDFLAGS := -Wl,-rpath,/lib -Wl,-dynamic-linker,/lib/libc.so
++# libnl's ematch parser needs bison &gt;= 3; macOS ships 2.3. Use Homebrew's.
++PKGS_BISON := $(firstword $(patsubst %/bison,%,$(wildcard /opt/homebrew/opt/bison/bin/bison /usr/local/opt/bison/bin/bison)))
++PKGS_PATH := $(if $(PKGS_BISON),PATH="$(PKGS_BISON):$$$$PATH")
++# The sub-builds are other projects: do not hand them our make flags.
++PKGS_MAKE := MAKEFLAGS= make -j$(PKGS_JOBS)
++
++# One libnl + wpa_supplicant build per arch, installed under build/pkgs/ARCH.
++# The source trees are shared, so each build starts from a clean tree.
++define PKGS_ARCH_RULE
++build/pkgs/$(1)/lib/libnl-3.so: build/libnl-$(LIBNLVER)/configure
++	@command -v "$(pkgs_cc_$(1))" &gt;/dev/null 2&gt;&amp;1 || [ -x "$(pkgs_cc_$(1))" ] || \
++		{ echo "error: need a $(1) musl compiler ($(pkgs_cc_$(1)))" &gt;&amp;2; exit 1; }
++	cd build/libnl-$(LIBNLVER) &amp;&amp; { $(PKGS_MAKE) distclean &gt;/dev/null 2&gt;&amp;1 || true; } &amp;&amp; \
++		$(PKGS_PATH) ./configure --prefix=$(CURDIR)/build/pkgs/$(1) --host=$(1)-linux \
++			CC="$(pkgs_cc_$(1))" CFLAGS=-Os LDFLAGS="$(PKGS_LDFLAGS)" \
++			--disable-static --enable-shared --disable-cli --disable-dependency-tracking &amp;&amp; \
++		$(PKGS_PATH) $(PKGS_MAKE) &amp;&amp; $(PKGS_MAKE) install
++
++# CFLAGS and LDFLAGS go in the environment so wpa_supplicant's += lines
++# keep their own -I paths.
++build/pkgs/$(1)/bin/wpa_supplicant: build/pkgs/$(1)/lib/libnl-3.so \
++		build/wpa_supplicant-$(WPAVER)/wpa_supplicant/Makefile configs/wpa_supplicant.config
++	cp configs/wpa_supplicant.config build/wpa_supplicant-$(WPAVER)/wpa_supplicant/.config
++	cd build/wpa_supplicant-$(WPAVER)/wpa_supplicant &amp;&amp; { $(PKGS_MAKE) clean &gt;/dev/null 2&gt;&amp;1 || true; } &amp;&amp; \
++		PKG_CONFIG_PATH=$(CURDIR)/build/pkgs/$(1)/lib/pkgconfig \
++		CFLAGS="-Os -I$(CURDIR)/build/pkgs/$(1)/include" \
++		LDFLAGS="-L$(CURDIR)/build/pkgs/$(1)/lib $(PKGS_LDFLAGS)" \
++		$(PKGS_MAKE) CC="$(pkgs_cc_$(1))" wpa_supplicant wpa_cli
++	mkdir -p build/pkgs/$(1)/bin
++	install -m 0755 build/wpa_supplicant-$(WPAVER)/wpa_supplicant/wpa_supplicant \
++		build/wpa_supplicant-$(WPAVER)/wpa_supplicant/wpa_cli build/pkgs/$(1)/bin/
++endef
++$(foreach a,aarch64 arm x86_64,$(eval $(call PKGS_ARCH_RULE,$(a))))
+ 
+ define PKGS_RULE
+ .PHONY: $(1)-pkgs
+diff --git a/scripts/build-pkgs.sh b/scripts/build-pkgs.sh
+deleted file mode 100755
+index e9773f5..0000000
+--- a/scripts/build-pkgs.sh
++++ /dev/null
+@@ -1,80 +0,0 @@
+-#!/bin/sh
+-# Build libnl and wpa_supplicant for one lin0 arch.
+-# Usage: scripts/build-pkgs.sh &lt;aarch64|arm|x86_64&gt; &lt;prefix&gt;
+-set -e
+-
+-arch=$1
+-prefix=$2
+-root=$(CDPATH= cd -- "$(dirname "$0")/.." &amp;&amp; pwd)
+-
+-case "$arch" in
+-aarch64)
+-	cc=${PKGS_CC:-aarch64-linux-musl-gcc}
+-	host=aarch64-linux
+-	;;
+-arm)
+-	cc=${PKGS_CC:-arm-linux-musleabi-gcc}
+-	host=arm-linux
+-	;;
+-x86_64)
+-	if [ -n "$PKGS_CC" ]; then
+-		cc=$PKGS_CC
+-	elif [ -x "$root/rootfs/bin/musl-gcc" ]; then
+-		cc=$root/rootfs/bin/musl-gcc
+-	else
+-		cc=x86_64-linux-musl-gcc
+-	fi
+-	host=x86_64-linux
+-	;;
+-*)
+-	echo "error: arch must be aarch64, arm, or x86_64" &gt;&amp;2
+-	exit 1
+-	;;
+-esac
+-
+-if ! command -v "$cc" &gt;/dev/null 2&gt;&amp;1 &amp;&amp; [ ! -x "$cc" ]; then
+-	echo "error: need a $arch musl compiler ($cc) for extra packages" &gt;&amp;2
+-	exit 1
+-fi
+-
+-libnl=$root/build/libnl-3.11.0
+-wpa=$root/build/wpa_supplicant-2.11/wpa_supplicant
+-jobs=$(getconf _NPROCESSORS_ONLN 2&gt;/dev/null || echo 2)
+-
+-# libnl's ematch parser needs bison &gt;= 3. macOS ships 2.3.
+-if bison --version 2&gt;/dev/null | head -1 | grep -q ' 2\.'; then
+-	for b in /opt/homebrew/opt/bison/bin /usr/local/opt/bison/bin; do
+-		if [ -x "$b/bison" ]; then
+-			PATH="$b:$PATH"
+-			break
+-		fi
+-	done
+-	export PATH
+-fi
+-
+-echo "==&gt; libnl 3.11.0 ($arch)"
+-cd "$libnl"
+-make distclean &gt;/dev/null 2&gt;&amp;1 || true
+-# lin0's dynamic linker is /lib/libc.so, not ld-musl-*.so.1.
+-export CFLAGS="-Os"
+-export LDFLAGS="-Wl,-rpath,/lib -Wl,-dynamic-linker,/lib/libc.so"
+-./configure --prefix="$prefix" --host="$host" CC="$cc" \
+-	--disable-static --enable-shared --disable-cli \
+-	--disable-dependency-tracking
+-make -j"$jobs"
+-make install
+-
+-echo "==&gt; wpa_supplicant 2.11 ($arch)"
+-cp "$root/configs/wpa_supplicant.config" "$wpa/.config"
+-cd "$wpa"
+-make clean &gt;/dev/null 2&gt;&amp;1 || true
+-# lin0's dynamic linker is /lib/libc.so, not ld-musl-*.so.1.
+-# Export CFLAGS and LDFLAGS so the Makefile's += lines keep their -I paths.
+-export PKG_CONFIG_PATH="$prefix/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+-export CFLAGS="-Os -I$prefix/include"
+-export LDFLAGS="-L$prefix/lib -Wl,-rpath,/lib -Wl,-dynamic-linker,/lib/libc.so"
+-make -j"$jobs" CC="$cc" wpa_supplicant wpa_cli
+-
+-mkdir -p "$prefix/bin"
+-install -m 0755 wpa_supplicant wpa_cli "$prefix/bin/"
+-echo "extra packages installed in $prefix"
+</pre>
