@@ -1,0 +1,724 @@
+<!DOCTYPE html>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>lin0 aae4687</title>
+<meta name="color-scheme" content="light dark">
+<link rel=icon href=data:,>
+<style>pre{width:52ch;margin:2ch auto;white-space:pre-wrap}a{color:#ff00ff}</style>
+<pre>
+<a href=index.html>lin0</a> / <b>commit</b>
+
+<a href=log.html>log</a> | <a href=tree.html>tree</a> | <a href=refs.html>refs</a>
+
+commit aae4687
+parent <a href=commit-1fee983.html>1fee983</a> 
+author Brian Mayer &lt;bleemayer@gmail.com&gt;
+date   2026-12-09T17:26:08-03:00
+
+    sanders: event-driven SMS, user services from cron, stall redial, root SSH.
+
+    - qmi-sms watch: registers for the WMS Event Report, fetches what is
+      stored, then saves each message as the modem announces it (and acks
+      messages delivered in the indication). Messages go to
+      $XDG_DATA_HOME/sms/new (~lebenswelt/.local/share/sms/new). It exits
+      when WMS goes away. ipa-session only sets the routes once per boot.
+    - lebenswelt's services (servrian, dovel, the SMS watcher) start from
+      its crontab, one pgrep-guarded line each; init only runs portfwd and
+      fixes the key permissions. README notes toybox crond's quirks:
+      @reboot is skipped, it reloads only when the crontabs directory
+      changes, and jobs need HOME set.
+    - qmi-wds6 holder: end a "connected" call that stopped carrying traffic
+      (packets not reaching the modem, or the modem getting nothing back
+      over 3 minutes). ipa-session restarts the modem after two stalls.
+    - dropbear: keys only (-s), root allowed by key; toybox has no
+      doas/sudo and its su needs /etc/shadow.
+    - .gitignore: track pkg/sanders, but not the copied kernel tree.
+    
+    Co-Authored-By: Claude Opus 5.5 &lt;noreply@anthropic.com&gt;
+
+<a href=tree-aae4687.html>tree</a>
+
+<b>diff</b>
+
+diff --git a/.gitignore b/.gitignore
+index 360bed8..cbe2780 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -7,7 +7,11 @@
+ # on-device drop-ins stay local (copied by make rootfs-home-pkg)
+ /pkg/*
+ !/pkg/.gitkeep
+-
++# sanders IPA sources live here and are part of the tree
++!/pkg/sanders/
++!/pkg/sanders/**
++# kernel tree copied from the Lima VM; too large to track
++/pkg/sanders/linux/
+ # editor / local junk
+ .DS_Store
+ .tai
+diff --git a/pkg/sanders/README.md b/pkg/sanders/README.md
+index 4363382..b56b95f 100644
+--- a/pkg/sanders/README.md
++++ b/pkg/sanders/README.md
+@@ -57,7 +57,12 @@ only reads: carrier, radio, registration and LTE signal.
+ forked holder keeps the call (`/run/qmi-wds6.pid`). Every 5 s it asks
+ the modem for the call state and ends when the network has dropped the
+ call or the modem stops answering; it then deletes `rmnet0` so nothing
+-looks connected. Every 60 s, or when the modem flags reconfiguration,
++looks connected. A call can also stay "connected" while no traffic
++moves: every 3 minutes the holder compares rmnet0's sent packets with
++the modem's `tx_ok`/`rx_ok`, and ends the call as stalled when 10 or more
++packets never reached the modem, or the modem sent 10 or more and got
++nothing back (an idle link moves none of them). After two stalls in a
++row `ipa-session` restarts the modem before dialing. Every 60 s, or when the modem flags reconfiguration,
+ it re-reads the address and swaps it on `rmnet0` if the prefix changed
+ (the modem makes up a new interface ID on every query, so that part is
+ ignored). The
+@@ -88,28 +93,55 @@ dovel (SMTP, config and hooks in `~lebenswelt/.config/dovel`) runs the
+ same way on 2525, with portfwd relaying 25 to it. Outbound mail is
+ DKIM-signed by the `pre-send-terminal.pink` hook (`dkim-sign`, selector
+ `default`, `~/dkim.priv`); SMTP AUTH is the `auth-DOMAIN` hook.
+-lebenswelt's crontab restarts servrian if it dies and runs
+-`update-dns.sh` every minute (it exits early when the address is
+-unchanged).
++
++lebenswelt's services start from its crontab, not from init: servrian,
++dovel and the SMS watcher each have a once-a-minute line that starts
++the service unless `pgrep -x -u lebenswelt NAME` finds it, so they come
++up within a minute of boot and again after a crash. `update-dns.sh` also
++runs every minute (it exits early when the address is unchanged). Init
++only does root's part: portfwd and the key permissions. Two toybox crond
++details:
++
++- It skips `@reboot` lines.
++- It reloads only when `/var/spool/cron/crontabs` (the directory) changes;
++  after editing a crontab in place, `touch` the directory.
++
++The crontab sets `HOME=/home/lebenswelt`: the jobs saw `HOME=/` without
++it, which breaks dovel (config through `$HOME`) and the SMS watcher.
+ 
+ ## SMS
+ 
+ `qmi-sms` (`qmi-sms.c`) talks to the modem's messaging service (WMS):
+ 
+ ```sh
++qmi-sms watch                 # wait for messages, save each as it arrives
+ qmi-sms list                  # everything stored on the SIM and the modem
+ qmi-sms send +5511... 'text'  # UTF-8; long texts go out in parts
+-qmi-sms fetch /var/spool/sms  # save received messages, delete them on the modem
++qmi-sms fetch DIR             # save stored messages, delete them on the modem
+ qmi-sms routes                # where incoming messages go
+ ```
+ 
+-The modem's default routes handed incoming messages to a listening
+-client and stored nothing, so with no client they were lost.
+-`ipa-session` runs `qmi-sms store` once (store on the modem, notify) and
+-`qmi-sms fetch /var/spool/sms` every minute; each message becomes one
+-file in `/var/spool/sms/new` (`From:`, `Date:`, optional `Part:`, then
+-the text). The status screen counts the files in `new/`; move them
+-elsewhere once read. Log: `/var/log/sms.log`. Calls are not supported.
++Receiving is event-driven, as ModemManager does it. The modem's default
++routes handed incoming messages to a listening client and stored
++nothing, so `ipa-session` runs `qmi-sms store` (store on the modem,
++notify) once per boot. `qmi-sms watch` runs as `lebenswelt` from its
++crontab, a line that starts it every minute unless it is already
++running (toybox crond skips `@reboot` lines, so this also covers boot):
++
++```
++* * * * * cd /home/lebenswelt &amp;&amp; pgrep -x -u lebenswelt qmi-sms &gt;/dev/null || .local/bin/qmi-sms watch &gt;&gt; log/sms.log 2&gt;&amp;1
++```
++
++The watcher registers for the WMS Event Report (new message indication), fetches
++whatever is already stored, and then sleeps until the modem announces a
++message, which it saves and deletes from the modem. Every 15 minutes it
++looks anyway; if the modem stops answering it exits and cron starts it
++again.
++
++Each message is one file in `$XDG_DATA_HOME/sms/new`, i.e.
++`~lebenswelt/.local/share/sms/new` (`From:`, `Date:`, optional `Part:`,
++then the text). The status screen counts them; move them elsewhere once
++read. Log: `~lebenswelt/log/sms.log`. Calls are not supported.
+ 
+ ## Debugging
+ 
+diff --git a/pkg/sanders/init b/pkg/sanders/init
+index 7f03393..377fe1c 100755
+--- a/pkg/sanders/init
++++ b/pkg/sanders/init
+@@ -78,11 +78,12 @@ else
+ 	echo "sanders init: usb0 did not appear" &gt; /dev/kmsg
+ fi
+ 
+-# SSH is reachable from the internet over the mobile IPv6 address:
+-# no root logins (-w) and no passwords (-s), keys only. Root is on the
+-# serial console (ttyGS0).
++# SSH is reachable from the internet over the mobile IPv6 address, so
++# keys only (-s, no passwords for anyone). Root logs in with a key too
++# (/home/root/.ssh/authorized_keys): toybox has no doas/sudo and its su
++# needs /etc/shadow, which this system does not use.
+ if [ -x /bin/dropbear ]; then
+-	dropbear -E -F -R -w -s -p 22 &gt;&gt;/var/log/dropbear.log 2&gt;&amp;1 &amp;
++	dropbear -E -F -R -s -p 22 &gt;&gt;/var/log/dropbear.log 2&gt;&amp;1 &amp;
+ fi
+ 
+ # Wi-Fi and the modem request firmware at probe. As modules, that happens
+@@ -145,29 +146,21 @@ fi
+ # lebenswelt's crontab repeats the Pi command once a minute if it is down.
+ crond
+ 
+-# Serve the restored home: servrian runs as lebenswelt with TLS on 2000,
+-# dovel (SMTP, ~/.config/dovel) on 2525, and portfwd (root only to bind,
+-# then lebenswelt) relays 443 and 25 to them.
+-# The kernel has no REDIRECT target, so the relay is in userspace.
+-# lebenswelt's crontab restarts servrian with the same command if it dies.
++# lebenswelt's services (servrian on 2000, dovel on 2525, the SMS
++# watcher) start from its crontab: a line per service that starts it
++# within a minute of boot and again whenever it is not running. Root's
++# part is here: portfwd binds 443 and 25 and relays them to those ports
++# as lebenswelt (the kernel has no REDIRECT target), and the TLS key is
++# made readable to the lebenswelt group.
+ for t in portfwd sntp; do
+ 	[ -x /bin/$t ] || [ ! -r /src/$t.c ] ||
+ 		tcc -B/lib/tcc -I/include -O2 -o /bin/$t /src/$t.c
+ done
+-if [ -x /home/lebenswelt/.local/bin/servrian ]; then
++if [ -d /home/lebenswelt ]; then
+ 	mkdir -p /home/lebenswelt/log
+ 	chown lebenswelt:lebenswelt /home/lebenswelt/log
+-	# The key has to be readable by the unprivileged server.
+ 	chgrp -R lebenswelt /etc/letsencrypt/archive /etc/letsencrypt/live
+ 	chmod -R g+rX /etc/letsencrypt/archive /etc/letsencrypt/live
+-	su -s /bin/sh -c 'cd /home/lebenswelt &amp;&amp; PORT=2000 exec .local/bin/servrian -r ./ \
+-		-c /etc/letsencrypt/live/terminal.pink/fullchain.pem \
+-		-k /etc/letsencrypt/live/terminal.pink/privkey.pem \
+-		&gt;&gt;log/servrian.log 2&gt;&amp;1' lebenswelt &lt;/dev/null &amp;
+-	if [ -x /home/lebenswelt/.local/bin/dovel ]; then
+-		su -s /bin/sh -c 'cd /home/lebenswelt &amp;&amp; exec .local/bin/dovel \
+-			&gt;&gt;log/dovel.log 2&gt;&amp;1' lebenswelt &lt;/dev/null &amp;
+-	fi
+ 	if [ -x /bin/portfwd ]; then
+ 		portfwd -u lebenswelt 443:2000 25:2525 &gt;&gt;/var/log/portfwd.log 2&gt;&amp;1 &amp;
+ 	fi
+diff --git a/pkg/sanders/ipa-session b/pkg/sanders/ipa-session
+index c3d8952..e503cf8 100755
+--- a/pkg/sanders/ipa-session
++++ b/pkg/sanders/ipa-session
+@@ -11,6 +11,8 @@
+ # out a new prefix inside the call. This script dials again after the
+ # holder exits, restarts the modem if it crashed and did not recover,
+ # and refreshes /run/modem.status (read by panel-status) every 15 s.
++# When the holder ends a call as stalled (connected, but no traffic
++# moving) twice in a row, the modem is restarted before the next dial.
+ # There is no RTC, so it also sets the clock over NTP once the call is
+ # up (until then TLS sees every certificate as expired) and every hour.
+ # Log: /var/log/ipa-session.log; call events: /var/log/wds6-events.txt.
+@@ -99,17 +101,12 @@ clock() {
+ }
+ 
+ # SMS: incoming messages are stored on the modem (the default route hands
+-# them to a listening client and keeps nothing); every minute they are
+-# moved to /var/spool/sms/new, one file each. Log: /var/log/sms.log.
+-sms_tick=0
++# them to a listening client and keeps nothing). The receiver itself,
++# "qmi-sms watch", runs from lebenswelt's crontab (pkg/sanders/README.md).
++sms_routes=
+ sms() {
+-	if [ $sms_tick -eq 0 ]; then
+-		qmi-sms store &gt;&gt;/var/log/sms.log 2&gt;&amp;1
+-	fi
+-	if [ $((sms_tick % 4)) -eq 0 ]; then
+-		qmi-sms fetch /var/spool/sms &gt;&gt;/var/log/sms.log 2&gt;&amp;1
+-	fi
+-	sms_tick=$((sms_tick + 1))
++	[ -n "$sms_routes" ] &amp;&amp; return
++	qmi-sms store &gt;&gt;/var/log/sms.log 2&gt;&amp;1 &amp;&amp; sms_routes=1
+ }
+ 
+ status() {
+@@ -125,6 +122,7 @@ grep -E "start-network|address:" /var/log/wds6.txt
+ (
+ 	trap 'exit 0' TERM
+ 	wait=15
++	stalls=0
+ 	while :; do
+ 		if alive $HOLDER; then
+ 			clock
+@@ -135,6 +133,22 @@ grep -E "start-network|address:" /var/log/wds6.txt
+ 			continue
+ 		fi
+ 		rm -f /run/modem.status
++		# The holder ends a call that stopped carrying traffic
++		# ("stalled" in the events log). A redial alone did not
++		# bring such a call back, a modem restart did; so after two
++		# stalls in a row, restart the modem before dialing.
++		if tail -n 1 /var/log/wds6-events.txt 2&gt;/dev/null | grep -q stalled; then
++			stalls=$((stalls + 1))
++		else
++			stalls=0
++		fi
++		if [ $stalls -ge 2 ]; then
++			log "data stalled twice, restarting the modem"
++			rp=$(modem_rproc)
++			[ -n "$rp" ] &amp;&amp; echo stop &gt; $rp/state 2&gt;/dev/null
++			sleep 3
++			stalls=0
++		fi
+ 		log "call down, dialing again"
+ 		if dial; then
+ 			wait=15
+diff --git a/pkg/sanders/panel-status b/pkg/sanders/panel-status
+index 5d5fbac..fc32402 100755
+--- a/pkg/sanders/panel-status
++++ b/pkg/sanders/panel-status
+@@ -235,12 +235,13 @@ draw() {
+ 		PREV_IF=
+ 	fi
+ 
+-	# Messages qmi-sms fetch saved and nobody has moved out of new/.
++	# Messages qmi-sms watch saved and nobody has moved out of new/.
+ 	SMS=none
+-	set -- /var/spool/sms/new/*
++	smsdir=/home/lebenswelt/.local/share/sms/new
++	set -- $smsdir/*
+ 	if [ -e "$1" ]; then
+-		last=$(ls -t /var/spool/sms/new | head -n 1)
+-		from=$(sed -n 's/^From: //p' "/var/spool/sms/new/$last")
++		last=$(ls -t $smsdir | head -n 1)
++		from=$(sed -n 's/^From: //p' "$smsdir/$last")
+ 		SMS="$# new, last from $from"
+ 	fi
+ 
+diff --git a/pkg/sanders/qmi-sms.c b/pkg/sanders/qmi-sms.c
+index 30d2632..a90f010 100644
+--- a/pkg/sanders/qmi-sms.c
++++ b/pkg/sanders/qmi-sms.c
+@@ -4,6 +4,9 @@
+  *   qmi-sms list              print every message on the SIM and modem
+  *   qmi-sms fetch DIR         save received messages under DIR/new, then
+  *                             delete them from the SIM/modem
++ *   qmi-sms watch [DIR]       stay connected and save each message as the
++ *                             modem announces it (DIR defaults to
++ *                             $XDG_DATA_HOME/sms, i.e. ~/.local/share/sms)
+  *   qmi-sms send NUMBER TEXT  send (UTF-8; long texts go in several parts)
+  *   qmi-sms routes            show where the modem puts incoming messages
+  *   qmi-sms store             route incoming messages to modem storage
+@@ -17,6 +20,12 @@
+  *   0x0024 Delete       TLV 0x01: storage u8; 0x10: index u32; 0x12: mode
+  *   0x0031 List         TLV 0x01: storage u8; 0x11: tag u8; 0x12: mode u8
+  *   0x0032/0x0033 Set/Get Routes
++ *   0x0001 Set Event Report  TLV 0x10: new MT message indicator u8 = 1;
++ *          the indication (also 0x0001) has TLV 0x10 storage u8, index u32
++ *          for a stored message, or 0x11 ack-needed u8 (0 = yes),
++ *          transaction u32, format u8, length u16, PDU for a routed one
++ *   0x0037 Send Ack     TLV 0x01: transaction u32, protocol u8 (1 = GW),
++ *                       success u8
+  * Storage 0 is the SIM, 1 the modem (NV). Mode 1 is GSM/WCDMA (LTE too).
+  * PDUs carry the SMSC address first, as in AT+CMGR PDU mode.
+  */
+@@ -34,8 +43,11 @@
+ 
+ #define QMI_REQUEST  0
+ #define QMI_RESPONSE 2
++#define QMI_INDICATION 4
+ #define WMS_SERVICE  5
+ 
++#define WMS_EVENT      0x0001
++#define WMS_SEND_ACK   0x0037
+ #define WMS_RAW_SEND   0x0020
+ #define WMS_RAW_READ   0x0022
+ #define WMS_MODIFY_TAG 0x0023
+@@ -54,6 +66,20 @@ struct qmi_hdr {
+ static uint32_t wms_node, wms_port;
+ static uint16_t txn = 1;
+ 
++/* Event Report indications can arrive while a request waits for its
++ * reply. They are noted here and handled by watch afterwards. */
++static int ind_stored;    /* a message was stored: fetch */
++static int modem_silent;  /* a request got no answer */
++static struct routed {
++	uint8_t need_ack;
++	uint32_t tx;
++	int len;
++	uint8_t pdu[400];
++} routed[8];
++static int nrouted;
++
++static void note_indication(const uint8_t *buf, int n);
++
+ static uint32_t ld32(const void *p)
+ {
+ 	uint32_t v;
+@@ -153,6 +179,10 @@ static int transact(int sock, uint16_t msg, const uint8_t *body, int body_len,
+ 		    n &lt; (int)sizeof(rh))
+ 			continue;
+ 		memcpy(&amp;rh, out, sizeof(rh));
++		if (rh.type == QMI_INDICATION &amp;&amp; rh.msg == WMS_EVENT) {
++			note_indication(out, n);
++			continue;
++		}
+ 		if (rh.type == QMI_RESPONSE &amp;&amp; rh.txn == id &amp;&amp; rh.msg == msg)
+ 			return n;
+ 	}
+@@ -517,6 +547,7 @@ static int list(int sock, uint8_t storage, uint8_t tag, struct entry *e,
+ 	n = transact(sock, WMS_LIST, body, n, reply, sizeof(reply));
+ 	if (n &lt; 0) {
+ 		fprintf(stderr, "qmi-sms: list: no answer from the modem\n");
++		modem_silent = 1;
+ 		return -1;
+ 	}
+ 	/* For a tag with nothing stored this modem answers "unknown error"
+@@ -632,22 +663,48 @@ static int cmd_list(int sock)
+ 	return 0;
+ }
+ 
+-/* Save each received message as DIR/new/&lt;time&gt;-&lt;n&gt;, then delete it from
+- * the modem. Parts of long messages are saved as they come; the
+- * "Part:" header says which one it is. */
++/* Write one message to DIR/new/NAME through a temporary file, so a
++ * reader never sees half a message. Returns 0 when saved. */
++static int save_one(const char *dir, const char *name, const struct sms *m)
++{
++	char path[512], tmp[512];
++	FILE *f;
++
++	snprintf(path, sizeof(path), "%s/new", dir);
++	mkdir(dir, 0700);
++	mkdir(path, 0700);
++	snprintf(tmp, sizeof(tmp), "%s/.tmp-%d", dir, (int)getpid());
++	snprintf(path, sizeof(path), "%s/new/%s", dir, name);
++	f = fopen(tmp, "w");
++	if (!f) {
++		perror(tmp);
++		return -1;
++	}
++	fprintf(f, "From: %s\nDate: %s\n", m-&gt;from, m-&gt;date);
++	if (m-&gt;parts)
++		fprintf(f, "Part: %d/%d ref %d\n", m-&gt;part, m-&gt;parts, m-&gt;ref);
++	fprintf(f, "\n%s\n", m-&gt;text);
++	if (fclose(f) || rename(tmp, path)) {
++		perror(path);
++		return -1;
++	}
++	printf("%s from %s\n", path, m-&gt;from);
++	fflush(stdout);
++	return 0;
++}
++
++/* Save each received message as DIR/new/&lt;time&gt;-&lt;storage&gt;-&lt;index&gt;, then
++ * delete it from the modem. Parts of long messages are saved as they
++ * come; the "Part:" header says which one it is. */
+ static int cmd_fetch(int sock, const char *dir)
+ {
+ 	struct entry e[256];
+-	char path[512], tmp[512];
++	char name[64];
+ 	int n = all_entries(sock, e, 256), i;
+ 
+-	snprintf(path, sizeof(path), "%s/new", dir);
+-	mkdir(dir, 0755);
+-	mkdir(path, 0755);
+ 	for (i = 0; i &lt; n; i++) {
+ 		uint8_t pdu[512];
+ 		struct sms m;
+-		FILE *f;
+ 		int len, rc;
+ 
+ 		if (e[i].tag &gt; 1) /* our own sent/unsent copies */
+@@ -657,23 +714,10 @@ static int cmd_fetch(int sock, const char *dir)
+ 			continue;
+ 		rc = decode(pdu, len, &amp;m);
+ 		if (rc == 1) {
+-			snprintf(tmp, sizeof(tmp), "%s/.tmp-%d", dir, (int)getpid());
+-			snprintf(path, sizeof(path), "%s/new/%ld-%u-%u", dir,
+-				 (long)time(NULL), e[i].storage, e[i].index);
+-			f = fopen(tmp, "w");
+-			if (!f) {
+-				perror(tmp);
++			snprintf(name, sizeof(name), "%ld-%u-%u", (long)time(NULL),
++				 e[i].storage, e[i].index);
++			if (save_one(dir, name, &amp;m))
+ 				return 1;
+-			}
+-			fprintf(f, "From: %s\nDate: %s\n", m.from, m.date);
+-			if (m.parts)
+-				fprintf(f, "Part: %d/%d ref %d\n", m.part, m.parts, m.ref);
+-			fprintf(f, "\n%s\n", m.text);
+-			if (fclose(f) || rename(tmp, path)) {
+-				perror(path);
+-				return 1;
+-			}
+-			printf("%s from %s\n", path, m.from);
+ 		}
+ 		/* Only delete what was saved, or what is not a message at all. */
+ 		if (rc == 1 || rc == 0)
+@@ -682,6 +726,130 @@ static int cmd_fetch(int sock, const char *dir)
+ 	return 0;
+ }
+ 
++/* ---- watching ---------------------------------------------------- */
++
++static void note_indication(const uint8_t *buf, int n)
++{
++	const uint8_t *v;
++	uint16_t ln;
++
++	if (tlv_find(buf, n, 0x10, &amp;ln))
++		ind_stored = 1;
++	v = tlv_find(buf, n, 0x11, &amp;ln);
++	if (v &amp;&amp; ln &gt;= 8 &amp;&amp; nrouted &lt; 8) {
++		struct routed *r = &amp;routed[nrouted];
++		int len = ru16(v + 6);
++		if (len &lt;= ln - 8 &amp;&amp; len &lt;= (int)sizeof(r-&gt;pdu)) {
++			r-&gt;need_ack = v[0] == 0;
++			r-&gt;tx = ru32(v + 1);
++			r-&gt;len = len;
++			memcpy(r-&gt;pdu, v + 8, (size_t)len);
++			nrouted++;
++		}
++	}
++}
++
++static void send_ack(int sock, uint32_t tx)
++{
++	uint8_t body[16], reply[256];
++	int n;
++
++	body[0] = 0x01;
++	body[1] = 6;
++	body[2] = 0;
++	body[3] = (uint8_t)tx;
++	body[4] = (uint8_t)(tx &gt;&gt; 8);
++	body[5] = (uint8_t)(tx &gt;&gt; 16);
++	body[6] = (uint8_t)(tx &gt;&gt; 24);
++	body[7] = 1; /* GSM/WCDMA */
++	body[8] = 1; /* success */
++	n = transact(sock, WMS_SEND_ACK, body, 9, reply, sizeof(reply));
++	check("ack", reply, n);
++}
++
++/* Messages the modem handed over in the indication itself (routes set to
++ * "transfer"): save, then acknowledge so the network does not resend. */
++static void handle_routed(int sock, const char *dir)
++{
++	static unsigned seq;
++	while (nrouted &gt; 0) {
++		struct routed r = routed[--nrouted];
++		struct sms m;
++		char name[64];
++
++		if (decode(r.pdu, r.len, &amp;m) == 1) {
++			snprintf(name, sizeof(name), "%ld-t%u", (long)time(NULL), seq++);
++			save_one(dir, name, &amp;m);
++		}
++		if (r.need_ack)
++			send_ack(sock, r.tx);
++	}
++}
++
++/* Register for new-message indications, fetch what is already stored,
++ * then sleep until the modem announces a message. Every 15 minutes it
++ * fetches anyway; if the modem stops answering it exits, so the
++ * supervisor (ipa-session) can start it again once WMS is back. */
++static int cmd_watch(int sock, const char *dir)
++{
++	uint8_t body[8], buf[2048];
++	int n;
++
++	n = put_u8(body, 0x10, 1);
++	n = transact(sock, WMS_EVENT, body, n, buf, sizeof(buf));
++	if (check("set event report", buf, n))
++		return 1;
++	if (cmd_fetch(sock, dir) || modem_silent)
++		return 1;
++	printf("watching, saving to %s/new\n", dir);
++	fflush(stdout);
++
++	for (;;) {
++		struct sockaddr_qrtr from;
++		socklen_t fl = sizeof(from);
++		struct qmi_hdr rh;
++
++		set_timeout(sock, 900);
++		n = recvfrom(sock, buf, sizeof(buf), 0, (void *)&amp;from, &amp;fl);
++		set_timeout(sock, 5);
++		if (n &lt; 0) {
++			if (errno != EAGAIN &amp;&amp; errno != EWOULDBLOCK) {
++				perror("qmi-sms: recv");
++				return 1;
++			}
++			ind_stored = 1; /* 15 minutes quiet: look anyway */
++		} else if (from.sq_port == QRTR_PORT_CTRL) {
++			struct qrtr_ctrl_pkt pkt;
++			if (n &gt;= (int)sizeof(pkt)) {
++				memcpy(&amp;pkt, buf, sizeof(pkt));
++				if ((ld32(&amp;pkt.cmd) == QRTR_TYPE_DEL_SERVER &amp;&amp;
++				     ld32(&amp;pkt.server.port) == wms_port) ||
++				    (ld32(&amp;pkt.cmd) == QRTR_TYPE_BYE &amp;&amp;
++				     ld32(&amp;pkt.client.node) == wms_node)) {
++					fprintf(stderr, "qmi-sms: WMS went away\n");
++					return 1;
++				}
++			}
++		} else if (from.sq_node == wms_node &amp;&amp; from.sq_port == wms_port &amp;&amp;
++			   n &gt;= (int)sizeof(rh)) {
++			memcpy(&amp;rh, buf, sizeof(rh));
++			if (rh.type == QMI_INDICATION &amp;&amp; rh.msg == WMS_EVENT)
++				note_indication(buf, n);
++		}
++		handle_routed(sock, dir);
++		if (ind_stored) {
++			ind_stored = 0;
++			modem_silent = 0;
++			if (cmd_fetch(sock, dir))
++				return 1;
++			if (modem_silent) {
++				fprintf(stderr, "qmi-sms: modem stopped answering\n");
++				return 1;
++			}
++		}
++	}
++}
++
+ /* ---- sending ----------------------------------------------------- */
+ 
+ static int raw_send(int sock, const uint8_t *pdu, int len)
+@@ -932,8 +1100,8 @@ int main(int argc, char **argv)
+ 	int sock, rc;
+ 
+ 	if (argc &lt; 2) {
+-		fprintf(stderr, "usage: qmi-sms list | fetch DIR | send NUMBER TEXT"
+-				" | routes | store | number\n");
++		fprintf(stderr, "usage: qmi-sms list | fetch DIR | watch [DIR]"
++				" | send NUMBER TEXT | routes | store | number\n");
+ 		return 2;
+ 	}
+ 	sock = socket(AF_QIPCRTR, SOCK_DGRAM, 0);
+@@ -950,6 +1118,17 @@ int main(int argc, char **argv)
+ 		rc = cmd_list(sock);
+ 	else if (!strcmp(argv[1], "fetch") &amp;&amp; argc == 3)
+ 		rc = cmd_fetch(sock, argv[2]);
++	else if (!strcmp(argv[1], "watch") &amp;&amp; argc &lt;= 3) {
++		char dir[512];
++		const char *x = getenv("XDG_DATA_HOME"), *h = getenv("HOME");
++		if (argc == 3)
++			snprintf(dir, sizeof(dir), "%s", argv[2]);
++		else if (x &amp;&amp; *x)
++			snprintf(dir, sizeof(dir), "%s/sms", x);
++		else
++			snprintf(dir, sizeof(dir), "%s/.local/share/sms", h ? h : ".");
++		rc = cmd_watch(sock, dir);
++	}
+ 	else if (!strcmp(argv[1], "send") &amp;&amp; argc == 4)
+ 		rc = cmd_send(sock, argv[2], argv[3]);
+ 	else if (!strcmp(argv[1], "routes"))
+diff --git a/pkg/sanders/qmi-wds6.c b/pkg/sanders/qmi-wds6.c
+index a57f3c7..cfe5616 100644
+--- a/pkg/sanders/qmi-wds6.c
++++ b/pkg/sanders/qmi-wds6.c
+@@ -993,7 +993,10 @@ static int take_ipv6(const uint8_t *buf, int n, int fresh)
+  * /var/log/wds-stats.txt every 5 s (one line, so it never grows). tx is uplink the modem received
+  * from the AP and sent, rx is downlink from the network.
+  */
+-static void log_stats(int sock, uint32_t node, uint32_t port, uint16_t txn)
++/* Also hands back the modem's tx_ok/rx_ok (-1 when not reported), which
++ * the holder's stall check uses. */
++static void log_stats(int sock, uint32_t node, uint32_t port, uint16_t txn,
++		      long *tx_ok, long *rx_ok)
+ {
+ 	static const struct { uint8_t t; const char *name; } f[] = {
+ 		{ 0x10, "tx_ok" }, { 0x11, "rx_ok" }, { 0x12, "tx_err" },
+@@ -1004,6 +1007,7 @@ static void log_stats(int sock, uint32_t node, uint32_t port, uint16_t txn)
+ 	FILE *out;
+ 	int n, i;
+ 
++	*tx_ok = *rx_ok = -1;
+ 	n = put_u32(body, 0x01, 0x3ff);
+ 	set_timeout(sock, 3);
+ 	n = transact(sock, node, port, txn, WDS_PKT_STATS, body, n,
+@@ -1038,6 +1042,10 @@ static void log_stats(int sock, uint32_t node, uint32_t port, uint16_t txn)
+ 		for (i = 0; i &lt; (int)(sizeof(f) / sizeof(f[0])); i++)
+ 			if (f[i].t == t &amp;&amp; ln &gt;= 4 &amp;&amp; ru32(p) != 0xffffffffu)
+ 				fprintf(out, " %s %u", f[i].name, ru32(p));
++		if (t == 0x10 &amp;&amp; ln &gt;= 4 &amp;&amp; ru32(p) != 0xffffffffu)
++			*tx_ok = (long)ru32(p);
++		if (t == 0x11 &amp;&amp; ln &gt;= 4 &amp;&amp; ru32(p) != 0xffffffffu)
++			*rx_ok = (long)ru32(p);
+ 		if ((t == 0x19 || t == 0x1a) &amp;&amp; ln &gt;= 8)
+ 			fprintf(out, " %s %u", t == 0x19 ? "tx_bytes" : "rx_bytes",
+ 				ru32(p));
+@@ -1047,6 +1055,23 @@ static void log_stats(int sock, uint32_t node, uint32_t port, uint16_t txn)
+ 	fclose(out);
+ }
+ 
++static long link_tx_packets(void)
++{
++	char path[128];
++	long v = -1;
++	FILE *f;
++
++	snprintf(path, sizeof(path), "/sys/class/net/%s/statistics/tx_packets",
++		 rmnet_name);
++	f = fopen(path, "r");
++	if (f) {
++		if (fscanf(f, "%ld", &amp;v) != 1)
++			v = -1;
++		fclose(f);
++	}
++	return v;
++}
++
+ static void event(const char *msg)
+ {
+ 	FILE *f = fopen("/var/log/wds6-events.txt", "a");
+@@ -1110,6 +1135,13 @@ static void hold_client(int sock, uint32_t node, uint32_t port, uint16_t txn)
+ 	pid_t pid = fork();
+ 	FILE *f;
+ 	int down = 0, silent = 0, tick = 0;
++	/* Stall check: a "connected" call can stop carrying traffic. Over each
++	 * 3-minute window, end the call if the AP sent packets that never
++	 * reached the modem, or the modem sent packets and got nothing back.
++	 * An idle link moves none of the counters, so it never trips this. */
++	enum { STALL_TICKS = 36, STALL_MIN = 10 };
++	long w_ap = -1, w_tx = -1, w_rx = -1;
++	int w_start = 0;
+ 
+ 	if (pid &lt; 0) {
+ 		printf("fork: %s\n", strerror(errno));
+@@ -1170,7 +1202,34 @@ static void hold_client(int sock, uint32_t node, uint32_t port, uint16_t txn)
+ 			    take_ipv6(reply, n, 0) == 1)
+ 				event("new prefix from the network");
+ 		}
+-		log_stats(sock, node, port, txn++);
++		{
++			long tx_ok, rx_ok, ap = link_tx_packets();
++			char msg[160];
++
++			log_stats(sock, node, port, txn++, &amp;tx_ok, &amp;rx_ok);
++			if (st != 2 || ap &lt; 0 || tx_ok &lt; 0 || rx_ok &lt; 0) {
++				w_ap = -1;
++			} else if (w_ap &lt; 0) {
++				w_ap = ap;
++				w_tx = tx_ok;
++				w_rx = rx_ok;
++				w_start = tick;
++			} else if (tick - w_start &gt;= STALL_TICKS) {
++				if (ap - w_ap &gt;= STALL_MIN &amp;&amp; tx_ok == w_tx) {
++					snprintf(msg, sizeof(msg), "stalled: %ld packets "
++						 "sent, none reached the modem", ap - w_ap);
++					event(msg);
++					break;
++				}
++				if (tx_ok - w_tx &gt;= STALL_MIN &amp;&amp; rx_ok == w_rx) {
++					snprintf(msg, sizeof(msg), "stalled: modem sent "
++						 "%ld packets, got nothing back", tx_ok - w_tx);
++					event(msg);
++					break;
++				}
++				w_ap = -1; /* start the next window */
++			}
++		}
+ 		sleep(5);
+ 	}
+ 	/* Leave nothing that looks connected. */
+</pre>
