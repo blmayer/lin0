@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>lin0 d075cdb</title>
+<meta name="color-scheme" content="light dark">
+<link rel=icon href=data:,>
+<style>pre{width:52ch;margin:2ch auto;white-space:pre-wrap}a{color:#ff00ff}</style>
+<pre>
+<a href=index.html>lin0</a> / <b>commit</b>
+
+<a href=log.html>log</a> | <a href=tree.html>tree</a> | <a href=refs.html>refs</a>
+
+commit d075cdb
+parent <a href=commit-f85f1c7.html>f85f1c7</a> 
+author Brian Mayer &lt;bleemayer@gmail.com&gt;
+date   2026-12-09T17:26:01-03:00
+
+    Build: pin the dated CA bundle; make sanders images root-owned.
+
+    curl.se replaced cacert.pem, so the pinned SHA-256 no longer matched and
+    build/cacert.pem failed for everyone. Fetch cacert-2026-10-20.pem, the
+    dated file the pin is for.
+    
+    mke2fs -d copies the build user's uid/gid into the image (501 on a
+    Mac), so the phone saw those files as another account. After mke2fs,
+    a debugfs pass sets every file in the cache and root images to 0:0.
+    
+    Co-Authored-By: Claude Opus 5.5 &lt;noreply@anthropic.com&gt;
+
+<a href=tree-d075cdb.html>tree</a>
+
+<b>diff</b>
+
+diff --git a/Makefile b/Makefile
+index 55b570a..e779acc 100644
+--- a/Makefile
++++ b/Makefile
+@@ -26,7 +26,7 @@ MAKEURL    := https://ftp.gnu.org/gnu/make/make-$(MAKEVER).tar.gz
+ BEARSSLURL := https://bearssl.org/bearssl-$(BEARSSLVER).tar.gz
+ LIBTLS_BEARSSL_URL := https://github.com/michaelforney/libtls-bearssl.git
+ REGDBURL   := https://git.kernel.org/pub/scm/linux/kernel/git/wens/wireless-regdb.git/plain
+-CACERT_URL := https://curl.se/ca/cacert.pem
++CACERT_URL := https://curl.se/ca/cacert-2026-10-20.pem
+ # Mozilla CA bundle via curl.se (mk-ca-bundle). Bump with the file.
+ CACERT_SHA256 := 796f1389bfea13c0ed78f663b765baaff54a508e5483786bd6ece73c5e3e3cbe
+ TLS_CFLAGS := -Os -fPIC -ffunction-sections -fdata-sections \
+@@ -901,6 +901,20 @@ build/sanders/release: build/sanders/.kernel
+ 
+ sanders-modules: build/sanders/release
+ 
++DEBUGFS := $(or $(shell command -v debugfs 2&gt;/dev/null),$(wildcard /opt/homebrew/opt/e2fsprogs/sbin/debugfs),debugfs)
++
++# mke2fs -d copies the build user's uid/gid into the image (501 on a Mac),
++# so the phone saw those files as some other account. Make every file
++# root's. $(1) image, $(2) staging dir.
++define e2fs_root_owned
++( cd $(2) &amp;&amp; find . -mindepth 1 ) | while IFS= read -r p; do \
++	printf 'sif "%s" uid 0\nsif "%s" gid 0\n' "$${p#.}" "$${p#.}"; \
++done &gt; $(2).debugfs; \
++printf 'sif / uid 0\nsif / gid 0\n' &gt;&gt; $(2).debugfs; \
++"$(DEBUGFS)" -w -f $(2).debugfs $(1) &gt;/dev/null 2&gt;&amp;1; \
++rm -f $(2).debugfs
++endef
++
+ ifeq ($(SANDERS_IMAGE),)
+ lin0-sanders-cache.img: build/sanders/release
+ 	@command -v mke2fs &gt;/dev/null || { echo "error: need mke2fs" &gt;&amp;2; exit 1; }
+@@ -924,6 +938,7 @@ lin0-sanders-cache.img: build/sanders/release
+ 	rm -f $@; \
+ 	truncate -s 256M $@; \
+ 	mke2fs -t ext2 -F -L boot -d $$stage $@ &gt;/dev/null; \
++	$(call e2fs_root_owned,$@,$$stage); \
+ 	ls -lh $@; \
+ 	echo "cache label boot, 256 MiB, kernel release $$rel"
+ else
+@@ -946,6 +961,7 @@ lin0-sanders-cache.img: $(SANDERS_IMAGE) $(SANDERS_DTB) $(SANDERS_MODULES)/modul
+ 	rm -f $@; \
+ 	truncate -s 256M $@; \
+ 	mke2fs -t ext2 -F -L boot -d $$stage $@ &gt;/dev/null; \
++	$(call e2fs_root_owned,$@,$$stage); \
+ 	ls -lh $@; \
+ 	echo "cache label boot, 256 MiB, kernel release $$rel"
+ endif
+@@ -976,6 +992,7 @@ lin0-sanders-root.img: $(SANDERS_ROOT_TAR) pkg/sanders/init \
+ 	rm -f $@; \
+ 	truncate -s 256M $@; \
+ 	mke2fs -t ext4 -F -L lin0root -d $$stage $@ &gt;/dev/null; \
++	$(call e2fs_root_owned,$@,$$stage); \
+ 	ls -lh $@; \
+ 	echo "root label lin0root, 256 MiB, from $(SANDERS_ROOT_TAR)"
+ 
+</pre>
