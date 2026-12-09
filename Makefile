@@ -26,7 +26,7 @@ MAKEURL    := https://ftp.gnu.org/gnu/make/make-$(MAKEVER).tar.gz
 BEARSSLURL := https://bearssl.org/bearssl-$(BEARSSLVER).tar.gz
 LIBTLS_BEARSSL_URL := https://github.com/michaelforney/libtls-bearssl.git
 REGDBURL   := https://git.kernel.org/pub/scm/linux/kernel/git/wens/wireless-regdb.git/plain
-CACERT_URL := https://curl.se/ca/cacert.pem
+CACERT_URL := https://curl.se/ca/cacert-2026-10-20.pem
 # Mozilla CA bundle via curl.se (mk-ca-bundle). Bump with the file.
 CACERT_SHA256 := 796f1389bfea13c0ed78f663b765baaff54a508e5483786bd6ece73c5e3e3cbe
 TLS_CFLAGS := -Os -fPIC -ffunction-sections -fdata-sections \
@@ -901,6 +901,20 @@ build/sanders/release: build/sanders/.kernel
 
 sanders-modules: build/sanders/release
 
+DEBUGFS := $(or $(shell command -v debugfs 2>/dev/null),$(wildcard /opt/homebrew/opt/e2fsprogs/sbin/debugfs),debugfs)
+
+# mke2fs -d copies the build user's uid/gid into the image (501 on a Mac),
+# so the phone saw those files as some other account. Make every file
+# root's. $(1) image, $(2) staging dir.
+define e2fs_root_owned
+( cd $(2) && find . -mindepth 1 ) | while IFS= read -r p; do \
+	printf 'sif "%s" uid 0\nsif "%s" gid 0\n' "$${p#.}" "$${p#.}"; \
+done > $(2).debugfs; \
+printf 'sif / uid 0\nsif / gid 0\n' >> $(2).debugfs; \
+"$(DEBUGFS)" -w -f $(2).debugfs $(1) >/dev/null 2>&1; \
+rm -f $(2).debugfs
+endef
+
 ifeq ($(SANDERS_IMAGE),)
 lin0-sanders-cache.img: build/sanders/release
 	@command -v mke2fs >/dev/null || { echo "error: need mke2fs" >&2; exit 1; }
@@ -924,6 +938,7 @@ lin0-sanders-cache.img: build/sanders/release
 	rm -f $@; \
 	truncate -s 256M $@; \
 	mke2fs -t ext2 -F -L boot -d $$stage $@ >/dev/null; \
+	$(call e2fs_root_owned,$@,$$stage); \
 	ls -lh $@; \
 	echo "cache label boot, 256 MiB, kernel release $$rel"
 else
@@ -946,6 +961,7 @@ lin0-sanders-cache.img: $(SANDERS_IMAGE) $(SANDERS_DTB) $(SANDERS_MODULES)/modul
 	rm -f $@; \
 	truncate -s 256M $@; \
 	mke2fs -t ext2 -F -L boot -d $$stage $@ >/dev/null; \
+	$(call e2fs_root_owned,$@,$$stage); \
 	ls -lh $@; \
 	echo "cache label boot, 256 MiB, kernel release $$rel"
 endif
@@ -976,6 +992,7 @@ lin0-sanders-root.img: $(SANDERS_ROOT_TAR) pkg/sanders/init \
 	rm -f $@; \
 	truncate -s 256M $@; \
 	mke2fs -t ext4 -F -L lin0root -d $$stage $@ >/dev/null; \
+	$(call e2fs_root_owned,$@,$$stage); \
 	ls -lh $@; \
 	echo "root label lin0root, 256 MiB, from $(SANDERS_ROOT_TAR)"
 
