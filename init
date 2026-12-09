@@ -39,6 +39,11 @@ modprobe mac80211
 modprobe rfkill
 modprobe rtl8xxxu
 
+mkdir -p /var/run/wpa_supplicant
+[ -s /etc/wpa_supplicant.conf ] && ip link set wlan0 up 2>/dev/null && \
+	wpa_supplicant -B -i wlan0 -c /etc/wpa_supplicant.conf && \
+	dhcp -b -q -i wlan0
+
 clear
 # VGA/HDMI on tty0; PC UART when the kernel created ttyS0.
 if [ -c /dev/ttyS0 ]; then

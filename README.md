@@ -247,6 +247,11 @@ the Tianma and BOE panel drivers, DSI PHY, touchscreen and Wi-Fi fixes.
 Wi-Fi (`qcom_wcnss_pil`, `wcn36xx`), the modem (`qcom_q6v5_mss`,
 `rmtfs_mem`) and mobile data (`ipa2-lite`, `rmnet`) are modules. Init
 copies them off the cache partition after the root disk is mounted.
+Init brings `wlan0` up itself when `/etc/wpa_supplicant.conf` exists:
+`wpa_supplicant`, then `dhcp`. `make sanders-pkgs` installs
+`wpa_supplicant` and `libnl` into `rootfs/`. Copy
+`etc/wpa_supplicant.conf.example` to `/etc/wpa_supplicant.conf` on the
+target.
 Init runs `ipa-session` 20 s after boot: it starts the modem, brings
 up IPv6 mobile data on `rmnet0` and dials again when the call drops
 (`/etc/no-mobile-data` keeps the modem off). The status screen shows
@@ -292,9 +297,9 @@ make radxacm5io      # tarball + lin0-radxacm5io.img
 ```
 
 Configs: `configs/<platform>-linux.config` and
-`configs/<platform>-toybox.config`. Static files: `etc/`. Optional
-`pkg/*` is copied to `/home/root` except on `x86_64` (that tarball ships
-an empty home). TLS trust anchors come from
+`configs/<platform>-toybox.config`. Static files: `etc/`.
+`make rootfs-home-pkg` copies `pkg/*` into `rootfs/home/root`.
+The `x86_64` tarball ships an empty home. TLS trust anchors come from
 [curl.se/ca/cacert.pem](https://curl.se/ca/cacert.pem) at build time
 (SHA-256 pinned as `CACERT_SHA256`). `wget` links against BearSSL +
 libtls and loads `/etc/ssl/cert.pem`.
@@ -346,8 +351,21 @@ Lock down root with `passwd` after first boot.
 
 ### Extra software
 
-Install what you need on the target (for example `wpa_supplicant` for Wi-Fi).
-lin0 is a starting point, not a full desktop stack.
+```sh
+make sanders-pkgs       # or pinebookpro-pkgs, rpi3bplus-pkgs, ...
+```
+
+`<platform>-pkgs` is separate from `make <platform>`. It downloads libnl
+3.11.0 and wpa_supplicant 2.11, builds them for that board, and installs
+`wpa_supplicant`, `wpa_cli`, and the libnl libraries into `rootfs/`.
+`rootfs/` is the filesystem of the platform you are building. Sanders
+and the other arm64 boards use `aarch64-linux-musl-gcc`. The Pi Zero is
+arm. `x86_64`, `x86_64-generic`, and `hpelitedesk` use
+`rootfs/bin/musl-gcc` when it is present.
+
+Wi-Fi credentials stay out of the tree. Copy
+`etc/wpa_supplicant.conf.example` to `/etc/wpa_supplicant.conf` on the
+target. Init starts `wpa_supplicant` and then `dhcp` on `wlan0`.
 
 ## Roadmap
 

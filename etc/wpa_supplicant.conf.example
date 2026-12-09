@@ -1,0 +1,10 @@
+ctrl_interface=/var/run/wpa_supplicant
+update_config=0
+
+# Copy this file to /etc/wpa_supplicant.conf and replace the placeholders.
+# Init starts wpa_supplicant when this file is present.
+network={
+	ssid="example"
+	psk="change-me"
+	key_mgmt=WPA-PSK
+}

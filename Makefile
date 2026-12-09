@@ -137,14 +137,10 @@ rootfs/bin/hotplugd: hotplugd
 	mkdir -p $(dir $@)
 	cp -f $< $@ && chmod +x $@
 
-# Optional drop-ins: pkg/* -> rootfs/home/root/* (pattern rule, no staging).
-# Generic x86_64 ships an empty /home/root.
+# Drop-ins: pkg/* -> rootfs/home/root/*. Not part of a platform image.
+# `make rootfs-home-pkg` copies them into the unpacked rootfs.
 PKG_FILES := $(wildcard pkg/*)
-ifeq ($(PLATFORM),x86_64)
-ROOTFS_PKG :=
-else
 ROOTFS_PKG := $(patsubst pkg/%,rootfs/home/root/%,$(PKG_FILES))
-endif
 
 rootfs/home/root/%: pkg/%
 	mkdir -p $(dir $@)
@@ -511,10 +507,9 @@ endef
 
 define POST_INSTALL_RULE
 .PHONY: post-install-$(1)
-post-install-$(1): skeleton-chroot rootfs-home-pkg
+post-install-$(1): skeleton-chroot
 	@echo "==> post-install ($(1))"
 	$(if $(wildcard scripts/post-install-$(1).sh),cd build && export outdir=$(CURDIR)/rootfs PLATFORM=$(1) linuxver=$(LINUXVER) linux_src=$(CURDIR)/build/linux-$(LINUXVER) && . $(CURDIR)/scripts/post-install-$(1).sh)
-	@$(MAKE) rootfs-home-pkg
 	$(finish_rootfs)
 endef
 $(foreach p,$(filter-out radxacm5io sanders,$(PLATFORMS)),$(eval $(call POST_INSTALL_RULE,$(p))))
@@ -534,7 +529,7 @@ define PLAT_RULE
 $(1): rootfs-$(1).tar.gz
 
 rootfs-$(1).tar.gz: force-platform-$(1) configs/$(1)-linux.config configs/$(1)-toybox.config \
-		rootfs/bin/init $(ROOTFS_ETC) rootfs-home-pkg
+		rootfs/bin/init $(ROOTFS_ETC)
 	@echo "==> tar rootfs-$(1).tar.gz"
 	rm -rf rootfs/tmp
 	mkdir -p rootfs/tmp
@@ -546,7 +541,6 @@ rootfs-$(1).tar.gz: force-platform-$(1) configs/$(1)-linux.config configs/$(1)-t
 .PHONY: force-platform-$(1)
 force-platform-$(1):
 	@$(MAKE) PLATFORM=$(1) post-install-$(1)
-	$(if $(filter-out x86_64,$(1)),@$(MAKE) PLATFORM=$(1) rootfs-home-pkg)
 endef
 $(foreach p,$(filter-out radxacm5io x86_64-generic sanders,$(PLATFORMS)),$(eval $(call PLAT_RULE,$(p))))
 
@@ -567,7 +561,7 @@ force-platform-x86_64-generic:
 	@$(MAKE) PLATFORM=x86_64-generic post-install-x86_64-generic
 
 $(GENERIC_TAR): force-platform-x86_64-generic configs/x86_64-generic-linux.config \
-		configs/x86_64-generic-toybox.config rootfs/bin/init $(ROOTFS_ETC) rootfs-home-pkg
+		configs/x86_64-generic-toybox.config rootfs/bin/init $(ROOTFS_ETC)
 	@echo "==> tar $(GENERIC_TAR)"
 	rm -rf rootfs/tmp
 	mkdir -p rootfs/tmp
@@ -673,7 +667,7 @@ radxacm5io-bootfiles: rootfs/boot/extlinux/extlinux.conf \
 	rootfs/lib/firmware/regulatory.db $(RTL_FW_DST)
 
 .PHONY: post-install-radxacm5io
-post-install-radxacm5io: skeleton radxacm5io-bootfiles rootfs-home-pkg \
+post-install-radxacm5io: skeleton radxacm5io-bootfiles \
 		$(LINUX_HEADERS) rootfs/bin/toybox rootfs/bin/tcc \
 		$(ROOTFS_TLS_LIBS) $(ROOTFS_TLS_HDRS)
 	@echo "==> post-install (radxacm5io)"
@@ -765,6 +759,56 @@ radxacm5io: radxacm5io-img
 	cd rootfs && tar czf $(CURDIR)/rootfs-radxacm5io.tar.gz .
 	@ls -lh lin0-radxacm5io.img rootfs-radxacm5io.tar.gz
 	@echo "Flash: rkdeveloptool wl 0 lin0-radxacm5io.img"
+
+# --- extra packages (libnl, wpa_supplicant), one target per platform --------
+
+LIBNLVER := 3.11.0
+WPAVER   := 2.11
+LIBNLURL := https://github.com/thom311/libnl/releases/download/libnl3_11_0/libnl-$(LIBNLVER).tar.gz
+WPAURL   := https://w1.fi/releases/wpa_supplicant-$(WPAVER).tar.gz
+
+# rpizero is arm. The three PC targets are x86_64. Every other board is aarch64.
+pkgs_arch = $(if $(filter rpizero,$(1)),arm,$(if $(filter x86_64 x86_64-generic hpelitedesk,$(1)),x86_64,aarch64))
+
+build/libnl-$(LIBNLVER).tar.gz:
+	mkdir -p build
+	curl -fL --retry 3 -o $@ "$(LIBNLURL)"
+
+build/libnl-$(LIBNLVER)/configure: build/libnl-$(LIBNLVER).tar.gz
+	tar xf $< -C build
+
+build/wpa_supplicant-$(WPAVER).tar.gz:
+	mkdir -p build
+	curl -fL --retry 3 -o $@ "$(WPAURL)"
+
+build/wpa_supplicant-$(WPAVER)/wpa_supplicant/Makefile: build/wpa_supplicant-$(WPAVER).tar.gz
+	tar xf $< -C build
+
+build/pkgs/aarch64/bin/wpa_supplicant \
+build/pkgs/arm/bin/wpa_supplicant \
+build/pkgs/x86_64/bin/wpa_supplicant: \
+		build/libnl-$(LIBNLVER)/configure \
+		build/wpa_supplicant-$(WPAVER)/wpa_supplicant/Makefile \
+		configs/wpa_supplicant.config scripts/build-pkgs.sh
+	@set -e; \
+	arch=$$(basename $$(dirname $$(dirname $@))); \
+	prefix=$(CURDIR)/build/pkgs/$$arch; \
+	mkdir -p $$prefix; \
+	scripts/build-pkgs.sh $$arch $$prefix
+
+define PKGS_RULE
+.PHONY: $(1)-pkgs
+$(1)-pkgs: build/pkgs/$(call pkgs_arch,$(1))/bin/wpa_supplicant \
+		etc/wpa_supplicant.conf.example
+	mkdir -p rootfs/bin rootfs/lib rootfs/etc
+	install -m 0755 build/pkgs/$(call pkgs_arch,$(1))/bin/wpa_supplicant rootfs/bin/wpa_supplicant
+	install -m 0755 build/pkgs/$(call pkgs_arch,$(1))/bin/wpa_cli rootfs/bin/wpa_cli
+	cp -a build/pkgs/$(call pkgs_arch,$(1))/lib/libnl-3.so* rootfs/lib/
+	cp -a build/pkgs/$(call pkgs_arch,$(1))/lib/libnl-genl-3.so* rootfs/lib/
+	install -m 0644 etc/wpa_supplicant.conf.example rootfs/etc/wpa_supplicant.conf.example
+	@echo "installed wpa_supplicant for $(1) ($(call pkgs_arch,$(1))) into rootfs/"
+endef
+$(foreach p,$(PLATFORMS),$(eval $(call PKGS_RULE,$(p))))
 
 # --- sanders (Moto G5s Plus): kernel, modules, cache image, root image ------
 # Kernel config is configs/sanders-linux.config. Flash commands are in the README.
@@ -946,6 +990,9 @@ help:
 	@echo "  make <platform>   one of: $(PLATFORMS)"
 	@echo "  make x86_64-generic   userland + current PC/VM kernel (tarball)"
 	@echo "  make radxacm5io   rootfs tarball + hybrid image"
+	@echo "  make sanders      Moto G5s Plus cache image + root image"
+	@echo "  make <platform>-pkgs   libnl + wpa_supplicant into that platform's rootfs"
+	@echo "  make rootfs-home-pkg  copy pkg/* into rootfs/home/root"
 	@echo "  make rpizero-img  SD image from rootfs-rpizero.tar.gz"
 	@echo "  Edit etc/*, init, configs/* — then rebuild."
 
