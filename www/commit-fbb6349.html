@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>lin0 fbb6349</title>
+<meta name="color-scheme" content="light dark">
+<link rel=icon href=data:,>
+<style>pre{width:52ch;margin:2ch auto;white-space:pre-wrap}a{color:#ff00ff}</style>
+<pre>
+<a href=index.html>lin0</a> / <b>commit</b>
+
+<a href=log.html>log</a> | <a href=tree.html>tree</a> | <a href=refs.html>refs</a>
+
+commit fbb6349
+parent <a href=commit-2b60118.html>2b60118</a> 
+author Brian Mayer &lt;bleemayer@gmail.com&gt;
+date   2026-12-09T13:41:34-03:00
+
+    sanders: run dovel as lebenswelt behind portfwd 25.
+
+    init starts dovel on 2525 as lebenswelt and portfwd relays 25 as well
+    as 443. The README notes where its config, DKIM signing and SMTP AUTH
+    hooks live.
+    
+    Co-Authored-By: Claude Opus 5.5 &lt;noreply@anthropic.com&gt;
+
+<a href=tree-fbb6349.html>tree</a>
+
+<b>diff</b>
+
+diff --git a/pkg/sanders/README.md b/pkg/sanders/README.md
+index 48c5ae4..4363382 100644
+--- a/pkg/sanders/README.md
++++ b/pkg/sanders/README.md
+@@ -83,6 +83,11 @@ connection to `[::1]:2000` (init brings `lo` up for that). The kernel
+ has no REDIRECT target and the phone has no nft/iptables, so the relay
+ is in userspace; servrian sees clients as `::1`. Init lets the
+ `lebenswelt` group read `/etc/letsencrypt/{archive,live}`.
++
++dovel (SMTP, config and hooks in `~lebenswelt/.config/dovel`) runs the
++same way on 2525, with portfwd relaying 25 to it. Outbound mail is
++DKIM-signed by the `pre-send-terminal.pink` hook (`dkim-sign`, selector
++`default`, `~/dkim.priv`); SMTP AUTH is the `auth-DOMAIN` hook.
+ lebenswelt's crontab restarts servrian if it dies and runs
+ `update-dns.sh` every minute (it exits early when the address is
+ unchanged).
+diff --git a/pkg/sanders/init b/pkg/sanders/init
+index 66a5e77..7f03393 100755
+--- a/pkg/sanders/init
++++ b/pkg/sanders/init
+@@ -146,7 +146,8 @@ fi
+ crond
+ 
+ # Serve the restored home: servrian runs as lebenswelt with TLS on 2000,
+-# and portfwd (root only to bind, then lebenswelt) relays 443 to it.
++# dovel (SMTP, ~/.config/dovel) on 2525, and portfwd (root only to bind,
++# then lebenswelt) relays 443 and 25 to them.
+ # The kernel has no REDIRECT target, so the relay is in userspace.
+ # lebenswelt's crontab restarts servrian with the same command if it dies.
+ for t in portfwd sntp; do
+@@ -163,8 +164,12 @@ if [ -x /home/lebenswelt/.local/bin/servrian ]; then
+ 		-c /etc/letsencrypt/live/terminal.pink/fullchain.pem \
+ 		-k /etc/letsencrypt/live/terminal.pink/privkey.pem \
+ 		&gt;&gt;log/servrian.log 2&gt;&amp;1' lebenswelt &lt;/dev/null &amp;
++	if [ -x /home/lebenswelt/.local/bin/dovel ]; then
++		su -s /bin/sh -c 'cd /home/lebenswelt &amp;&amp; exec .local/bin/dovel \
++			&gt;&gt;log/dovel.log 2&gt;&amp;1' lebenswelt &lt;/dev/null &amp;
++	fi
+ 	if [ -x /bin/portfwd ]; then
+-		portfwd -u lebenswelt 443:2000 &gt;&gt;/var/log/portfwd.log 2&gt;&amp;1 &amp;
++		portfwd -u lebenswelt 443:2000 25:2525 &gt;&gt;/var/log/portfwd.log 2&gt;&amp;1 &amp;
+ 	fi
+ fi
+ 
+</pre>
