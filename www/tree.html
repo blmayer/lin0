@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>lin0 tree fbb6349</title>
+<title>lin0 tree dcbf142</title>
 <meta name="color-scheme" content="light dark">
 <link rel=icon href=data:,>
 <style>pre{width:52ch;margin:2ch auto;white-space:pre-wrap}a{color:#ff00ff}</style>
@@ -10,16 +10,16 @@
 
 <a href=log.html>log</a> | <a href=tree.html>tree</a> | <a href=refs.html>refs</a>
 
-commit <a href=commit-fbb6349.html>fbb6349</a>
-sanders: run dovel as lebenswelt behind portfwd 25.
+commit <a href=commit-dcbf142.html>dcbf142</a>
+Add &lt;platform&gt;-pkgs for libnl and wpa_supplicant; pkg/* is opt-in.
 
 size    perm    path                                
 ------  ------  ------------------------------------
      6  100644  .dockerignore                       
    224  100644  .gitignore                          
    194  100644  Dockerfile                          
-   39K  100644  Makefile                            
-   14K  100644  README.md                           
+   41K  100644  Makefile                            
+   15K  100644  README.md                           
   160K  100644  configs/hpelitedesk-linux.config    
     7K  100644  configs/hpelitedesk-toybox.config   
   225K  100644  configs/m1mac-linux.config          
@@ -36,6 +36,7 @@ size    perm    path
     4K  100644  configs/rpizero-linux.config        
     7K  100644  configs/rpizero-toybox.config       
    15K  100644  configs/sanders-linux.config        
+   402  100644  configs/wpa_supplicant.config       
   139K  100644  configs/x86_64-generic-linux.config 
     7K  100644  configs/x86_64-generic-toybox.config
   139K  100644  configs/x86_64-linux.config         
@@ -50,6 +51,7 @@ size    perm    path
    274  100644  etc/profile                         
     51  100644  etc/resolv.conf                     
      8  100644  etc/shells                          
+   250  100644  etc/wpa_supplicant.conf.example     
     1K  100755  hotplugd                            
     1K  100755  init                                
     6K  100644  patches/.DS_Store                   
@@ -85,6 +87,7 @@ size    perm    path
     3K  100644  pkg/sanders/sntp.c                  
    26M  100644  rootfs-radxacm5io.tar.gz            
    521  100755  scripts/after-boot.sh               
+    2K  100755  scripts/build-pkgs.sh               
     1K  100755  scripts/gen-radxacm5io-linux-config.
     5K  100755  scripts/gpt-resize-p3.py            
     1K  100755  scripts/make-target.sh              
@@ -119,6 +122,7 @@ size    perm    path
   177K  100644  www/commit-1f27578.html             
    700  100644  www/commit-27fbf17.html             
    835  100644  www/commit-2a07fe6.html             
+   48K  100644  www/commit-2b60118.html             
     1K  100644  www/commit-2eaebd3.html             
    800  100644  www/commit-31e0e39.html             
     4K  100644  www/commit-330fa78.html             
@@ -225,6 +229,7 @@ size    perm    path
     6K  100644  www/commit-f6a1ae9.html             
    15K  100644  www/commit-f84b93a.html             
     1K  100644  www/commit-fb9c98f.html             
+    2K  100644  www/commit-fbb6349.html             
     9K  100644  www/commit-fe76b98.html             
     2K  100644  www/commit-feede66.html             
     5K  100644  www/index.html                      
@@ -259,6 +264,7 @@ size    perm    path
    898  100644  www/tree-1f27578.html               
     2K  100644  www/tree-27fbf17.html               
     1K  100644  www/tree-2a07fe6.html               
+   18K  100644  www/tree-2b60118.html               
    13K  100644  www/tree-2eaebd3.html               
     1K  100644  www/tree-31e0e39.html               
     1K  100644  www/tree-330fa78.html               
@@ -365,6 +371,7 @@ size    perm    path
    15K  100644  www/tree-f6a1ae9.html               
     2K  100644  www/tree-f84b93a.html               
    921  100644  www/tree-fb9c98f.html               
+   18K  100644  www/tree-fbb6349.html               
    15K  100644  www/tree-fe76b98.html               
     1K  100644  www/tree-feede66.html               
    18K  100644  www/tree.html                       
