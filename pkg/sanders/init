@@ -146,7 +146,8 @@ fi
 crond
 
 # Serve the restored home: servrian runs as lebenswelt with TLS on 2000,
-# and portfwd (root only to bind, then lebenswelt) relays 443 to it.
+# dovel (SMTP, ~/.config/dovel) on 2525, and portfwd (root only to bind,
+# then lebenswelt) relays 443 and 25 to them.
 # The kernel has no REDIRECT target, so the relay is in userspace.
 # lebenswelt's crontab restarts servrian with the same command if it dies.
 for t in portfwd sntp; do
@@ -163,8 +164,12 @@ if [ -x /home/lebenswelt/.local/bin/servrian ]; then
 		-c /etc/letsencrypt/live/terminal.pink/fullchain.pem \
 		-k /etc/letsencrypt/live/terminal.pink/privkey.pem \
 		>>log/servrian.log 2>&1' lebenswelt </dev/null &
+	if [ -x /home/lebenswelt/.local/bin/dovel ]; then
+		su -s /bin/sh -c 'cd /home/lebenswelt && exec .local/bin/dovel \
+			>>log/dovel.log 2>&1' lebenswelt </dev/null &
+	fi
 	if [ -x /bin/portfwd ]; then
-		portfwd -u lebenswelt 443:2000 >>/var/log/portfwd.log 2>&1 &
+		portfwd -u lebenswelt 443:2000 25:2525 >>/var/log/portfwd.log 2>&1 &
 	fi
 fi
 

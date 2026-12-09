@@ -83,6 +83,11 @@ connection to `[::1]:2000` (init brings `lo` up for that). The kernel
 has no REDIRECT target and the phone has no nft/iptables, so the relay
 is in userspace; servrian sees clients as `::1`. Init lets the
 `lebenswelt` group read `/etc/letsencrypt/{archive,live}`.
+
+dovel (SMTP, config and hooks in `~lebenswelt/.config/dovel`) runs the
+same way on 2525, with portfwd relaying 25 to it. Outbound mail is
+DKIM-signed by the `pre-send-terminal.pink` hook (`dkim-sign`, selector
+`default`, `~/dkim.priv`); SMTP AUTH is the `auth-DOMAIN` hook.
 lebenswelt's crontab restarts servrian if it dies and runs
 `update-dns.sh` every minute (it exits early when the address is
 unchanged).
