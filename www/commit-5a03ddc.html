@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>lin0 5a03ddc</title>
+<meta name="color-scheme" content="light dark">
+<link rel=icon href=data:,>
+<style>pre{width:52ch;margin:2ch auto;white-space:pre-wrap}a{color:#ff00ff}</style>
+<pre>
+<a href=index.html>lin0</a> / <b>commit</b>
+
+<a href=log.html>log</a> | <a href=tree.html>tree</a> | <a href=refs.html>refs</a>
+
+commit 5a03ddc
+parent <a href=commit-63288a5.html>63288a5</a> 
+author Brian Mayer &lt;bleemayer@gmail.com&gt;
+date   2026-12-10T19:49:47-03:00
+
+    patches: drop the upstream copy of the ip patch; patches/toybox-0002 is the one the build applies.
+
+    Co-Authored-By: Claude Opus 5.5 &lt;noreply@anthropic.com&gt;
+
+<a href=tree-5a03ddc.html>tree</a>
+
+<b>diff</b>
+
+diff --git a/patches/upstream/0001-ip-unknown-link-type.patch b/patches/upstream/0001-ip-unknown-link-type.patch
+deleted file mode 100644
+index 8f69333..0000000
+--- a/patches/upstream/0001-ip-unknown-link-type.patch
++++ /dev/null
+@@ -1,65 +0,0 @@
+-From 78eaf0acc384895f5720ff3c533e0453f62cb500 Mon Sep 17 00:00:00 2001
+-From: Brian Mayer &lt;bleemayer@gmail.com&gt;
+-Date: Thu, 10 Dec 2026 11:24:23 -0300
+-Subject: [PATCH] ip: show unknown link types instead of failing
+-
+-"ip link" and "ip addr" failed with "Invalid link." for interface types
+-missing from the hwtypes table, such as the raw-IP (rmnet) links on
+-Qualcomm modems.
+-
+-I added ARPHRD_RAWIP to the table, and a fallback so unknown types show
+-their number instead of failing ("link/[519]"), as iproute2 does.
+-
+-Also zero the linkdata struct before use, and print the link address
+-only when the interface has one.
+-
+-Signed-off-by: Brian Mayer &lt;bleemayer@gmail.com&gt;
+-Co-Authored-By: Claude Opus 5.5 &lt;noreply@anthropic.com&gt;
+----
+- toys/pending/ip.c | 19 +++++++++++--------
+- 1 file changed, 11 insertions(+), 8 deletions(-)
+-
+-diff --git a/toys/pending/ip.c b/toys/pending/ip.c
+-index 505c1d1..a33227f 100644
+---- a/toys/pending/ip.c
+-+++ b/toys/pending/ip.c
+-@@ -874,9 +874,11 @@ static int print_link_output(struct linkdata *link)
+-       link-&gt;iface_idx, ((link-&gt;parent == -1) ? link-&gt;iface : toybuf), flags,
+-       link-&gt;mtu, link-&gt;qdiscpline, link-&gt;state, link-&gt;txqueuelen);
+- 
+--  if (!TT.addressfamily || TT.addressfamily == AF_PACKET)
+--    xprintf("%slink/%s %s %s %s",
+--        line_feed, link-&gt;type, link-&gt;laddr, peer ,link-&gt;bcast);
+-+  if (!TT.addressfamily || TT.addressfamily == AF_PACKET) {
+-+    xprintf("%slink/%s", line_feed, link-&gt;type);
+-+    if (*link-&gt;laddr)
+-+      xprintf(" %s %s %s", link-&gt;laddr, peer, link-&gt;bcast);
+-+  }
+- 
+-   xputc('\n');
+- 
+-@@ -910,15 +912,16 @@ static int get_link_info(struct nlmsghdr* h,struct linkdata* link,char **argv)
+-     {"slip6",ARPHRD_SLIP6}, {"cslip6",ARPHRD_CSLIP6}, {"ppp",ARPHRD_PPP},
+-     {"ipip",ARPHRD_TUNNEL}, {"tunnel6",ARPHRD_TUNNEL6},
+-     {"gre",ARPHRD_IPGRE}, {"ip6gre",ARPHRD_IP6GRE},
+--    {"void",ARPHRD_VOID},
+-+    {"void",ARPHRD_VOID}, {"rawip",ARPHRD_RAWIP},
+-     {NULL,-1}};
+-   char *lname = get_flag_string(hwtypes, iface-&gt;ifi_type, 0);
+- 
+--  link-&gt;next = link-&gt;prev = 0;
+-+  memset(link, 0, sizeof(*link));
+-   link-&gt;iface_type = iface-&gt;ifi_type;
+--  if (!lname) error_exit("Invalid link.");
+--  xstrncpy(link-&gt;type, lname, IFNAMSIZ);
+--  free(lname);
+-+  if (lname) {
+-+    xstrncpy(link-&gt;type, lname, IFNAMSIZ);
+-+    free(lname);
+-+  } else sprintf(link-&gt;type, "[%d]", iface-&gt;ifi_type);
+-   link-&gt;iface_idx = iface-&gt;ifi_index;
+-   link-&gt;flags = iface-&gt;ifi_flags;
+-   if (*argv &amp;&amp; !strcasecmp("up",*argv) &amp;&amp; !(link-&gt;flags &amp; IFF_UP)) return 1;
+--- 
+-2.54.0
+-
+</pre>
