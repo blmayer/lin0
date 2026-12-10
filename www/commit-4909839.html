@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>lin0 4909839</title>
+<meta name="color-scheme" content="light dark">
+<link rel=icon href=data:,>
+<style>pre{width:52ch;margin:2ch auto;white-space:pre-wrap}a{color:#ff00ff}</style>
+<pre>
+<a href=index.html>lin0</a> / <b>commit</b>
+
+<a href=log.html>log</a> | <a href=tree.html>tree</a> | <a href=refs.html>refs</a>
+
+commit 4909839
+parent <a href=commit-22e12aa.html>22e12aa</a> 
+author Brian Mayer &lt;bleemayer@gmail.com&gt;
+date   2026-12-10T20:02:05-03:00
+
+    patches: drop the HYM8563 RTC patch for the Radxa CM5 IO, now in mainline.
+
+    The kernel is a fresh clone of torvalds/linux master, which has the RTC
+    node; the Makefile still checks for it after patching. Also drop the
+    upstream copy of the patch and its cover letter.
+    
+    Co-Authored-By: Claude Opus 5.5 &lt;noreply@anthropic.com&gt;
+
+<a href=tree-4909839.html>tree</a>
+
+<b>diff</b>
+
+diff --git a/patches/linux-radxacm5io-0001-add-hym8563-rtc.patch b/patches/linux-radxacm5io-0001-add-hym8563-rtc.patch
+deleted file mode 100644
+index d92cadb..0000000
+--- a/patches/linux-radxacm5io-0001-add-hym8563-rtc.patch
++++ /dev/null
+@@ -1,77 +0,0 @@
+-From bc1f8164d6b8600a8e9d8f8daa767e96c6d227d4 Mon Sep 17 00:00:00 2001
+-From: Brian Mayer &lt;bleemayer@gmail.com&gt;
+-Date: Thu, 2 Jul 2026 14:51:51 -0300
+-Subject: [PATCH v2] arm64: dts: rockchip: add HYM8563 RTC to Radxa CM5 IO
+- board
+-
+-The Radxa CM5 IO carrier has a Haoyu HYM8563 real-time clock on I2C6 at
+-address 0x51, with its interrupt line on GPIO0_B0 and a CR1220 backup
+-battery holder. Without a device tree node, no /dev/rtc* appears even
+-when CONFIG_RTC_DRV_HYM8563 is enabled.
+-
+-Describe the RTC, wire the interrupt pin with a pull-up, mark it as a
+-wakeup source, and point the rtc0 alias at it so RTC_HCTOSYS/SYSTOHC use
+-the external clock. Wiring matches Radxa's downstream board support and
+-uses schematic names for the rtc_int_l pinctrl entry.
+-
+-Assisted-by: Grok:grok-build
+-Signed-off-by: Brian Mayer &lt;bleemayer@gmail.com&gt;
+----
+- .../dts/rockchip/rk3588s-radxa-cm5-io.dts     | 19 +++++++++++++++++++
+- 1 file changed, 19 insertions(+)
+-
+-Changes in v2:
+-- Rename pinctrl to rtc_int_l / rtc-int-l to match schematics
+-- Drop Tested-by (covered by Signed-off-by)
+-- Add Assisted-by: Grok:grok-build
+-- Send inline with git send-email (not as attachment)
+-
+-diff --git a/arch/arm64/boot/dts/rockchip/rk3588s-radxa-cm5-io.dts b/arch/arm64/boot/dts/rockchip/rk3588s-radxa-cm5-io.dts
+-index af4a9bc01..d22db4d18 100644
+---- a/arch/arm64/boot/dts/rockchip/rk3588s-radxa-cm5-io.dts
+-+++ b/arch/arm64/boot/dts/rockchip/rk3588s-radxa-cm5-io.dts
+-@@ -19,6 +19,7 @@ / {
+- 	aliases {
+- 		ethernet0 = &amp;gmac1;
+- 		mmc1 = &amp;sdmmc;
+-+		rtc0 = &amp;hym8563;
+- 	};
+- 
+- 	chosen {
+-@@ -198,6 +199,18 @@ usbc0_dp_altmode_mux: endpoint {
+- 			};
+- 		};
+- 	};
+-+
+-+	hym8563: rtc@51 {
+-+		compatible = "haoyu,hym8563";
+-+		reg = &lt;0x51&gt;;
+-+		#clock-cells = &lt;0&gt;;
+-+		clock-output-names = "hym8563";
+-+		interrupt-parent = &lt;&amp;gpio0&gt;;
+-+		interrupts = &lt;RK_PB0 IRQ_TYPE_LEVEL_LOW&gt;;
+-+		pinctrl-names = "default";
+-+		pinctrl-0 = &lt;&amp;rtc_int_l&gt;;
+-+		wakeup-source;
+-+	};
+- };
+- 
+- &amp;i2s5_8ch {
+-@@ -221,6 +234,12 @@ usbc0_int: usbc0-int {
+- 		};
+- 	};
+- 
+-+	hym8563 {
+-+		rtc_int_l: rtc-int-l {
+-+			rockchip,pins = &lt;0 RK_PB0 RK_FUNC_GPIO &amp;pcfg_pull_up&gt;;
+-+		};
+-+	};
+-+
+- 	hdmi {
+- 		hdmi0_tx_on_h: hdmi0-tx-on-h {
+- 			rockchip,pins = &lt;4 RK_PB6 RK_FUNC_GPIO &amp;pcfg_pull_none&gt;;
+-
+-base-commit: 87320be9f0d24fce67631b7eef919f0b79c3e45c
+--- 
+-2.54.0
+-
+diff --git a/patches/upstream/0001-arm64-dts-rockchip-add-HYM8563-RTC-to-Radxa-CM5-IO-b.patch b/patches/upstream/0001-arm64-dts-rockchip-add-HYM8563-RTC-to-Radxa-CM5-IO-b.patch
+deleted file mode 100644
+index f11f6cf..0000000
+--- a/patches/upstream/0001-arm64-dts-rockchip-add-HYM8563-RTC-to-Radxa-CM5-IO-b.patch
++++ /dev/null
+@@ -1,81 +0,0 @@
+-From bc1f8164d6b8600a8e9d8f8daa767e96c6d227d4 Mon Sep 17 00:00:00 2001
+-From: Brian Mayer &lt;bleemayer@gmail.com&gt;
+-Date: Thu, 2 Jul 2026 14:51:51 -0300
+-Subject: [PATCH v2] arm64: dts: rockchip: add HYM8563 RTC to Radxa CM5 IO
+- board
+-
+-Hello again, to clarify: I tested the v1 patch in my radxa cm5, but since
+-this v2 only contains name changes I didn't test. I added the missing
+-agent tag and am sending the patch inline. Thanks.
+-
+-The Radxa CM5 IO carrier has a Haoyu HYM8563 real-time clock on I2C6 at
+-address 0x51, with its interrupt line on GPIO0_B0 and a CR1220 backup
+-battery holder. Without a device tree node, no /dev/rtc* appears even
+-when CONFIG_RTC_DRV_HYM8563 is enabled.
+-
+-Describe the RTC, wire the interrupt pin with a pull-up, mark it as a
+-wakeup source, and point the rtc0 alias at it so RTC_HCTOSYS/SYSTOHC use
+-the external clock. Wiring matches Radxa's downstream board support and
+-uses schematic names for the rtc_int_l pinctrl entry.
+-
+-Assisted-by: Grok:grok-build
+-Signed-off-by: Brian Mayer &lt;bleemayer@gmail.com&gt;
+----
+- .../dts/rockchip/rk3588s-radxa-cm5-io.dts     | 19 +++++++++++++++++++
+- 1 file changed, 19 insertions(+)
+-
+-Changes in v2:
+-- Rename pinctrl to rtc_int_l / rtc-int-l to match schematics
+-- Drop Tested-by (covered by Signed-off-by)
+-- Add Assisted-by: Grok:grok-build
+-- Send inline with git send-email (not as attachment)
+-
+-diff --git a/arch/arm64/boot/dts/rockchip/rk3588s-radxa-cm5-io.dts b/arch/arm64/boot/dts/rockchip/rk3588s-radxa-cm5-io.dts
+-index af4a9bc01..d22db4d18 100644
+---- a/arch/arm64/boot/dts/rockchip/rk3588s-radxa-cm5-io.dts
+-+++ b/arch/arm64/boot/dts/rockchip/rk3588s-radxa-cm5-io.dts
+-@@ -19,6 +19,7 @@ / {
+- 	aliases {
+- 		ethernet0 = &amp;gmac1;
+- 		mmc1 = &amp;sdmmc;
+-+		rtc0 = &amp;hym8563;
+- 	};
+- 
+- 	chosen {
+-@@ -198,6 +199,18 @@ usbc0_dp_altmode_mux: endpoint {
+- 			};
+- 		};
+- 	};
+-+
+-+	hym8563: rtc@51 {
+-+		compatible = "haoyu,hym8563";
+-+		reg = &lt;0x51&gt;;
+-+		#clock-cells = &lt;0&gt;;
+-+		clock-output-names = "hym8563";
+-+		interrupt-parent = &lt;&amp;gpio0&gt;;
+-+		interrupts = &lt;RK_PB0 IRQ_TYPE_LEVEL_LOW&gt;;
+-+		pinctrl-names = "default";
+-+		pinctrl-0 = &lt;&amp;rtc_int_l&gt;;
+-+		wakeup-source;
+-+	};
+- };
+- 
+- &amp;i2s5_8ch {
+-@@ -221,6 +234,12 @@ usbc0_int: usbc0-int {
+- 		};
+- 	};
+- 
+-+	hym8563 {
+-+		rtc_int_l: rtc-int-l {
+-+			rockchip,pins = &lt;0 RK_PB0 RK_FUNC_GPIO &amp;pcfg_pull_up&gt;;
+-+		};
+-+	};
+-+
+- 	hdmi {
+- 		hdmi0_tx_on_h: hdmi0-tx-on-h {
+- 			rockchip,pins = &lt;4 RK_PB6 RK_FUNC_GPIO &amp;pcfg_pull_none&gt;;
+-
+-base-commit: 87320be9f0d24fce67631b7eef919f0b79c3e45c
+--- 
+-2.54.0
+-
+diff --git a/patches/upstream/cover-letter.txt b/patches/upstream/cover-letter.txt
+deleted file mode 100644
+index 7d8c32b..0000000
+--- a/patches/upstream/cover-letter.txt
++++ /dev/null
+@@ -1,3 +0,0 @@
+-Hello again, to clarify: I tested the v1 patch in my radxa cm5, but since
+-this v2 only contains name changes I didn't test. I added the missing
+-agent tag and am sending the patch inline. Thanks.
+</pre>
