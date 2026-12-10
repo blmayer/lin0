@@ -1,3 +1,0 @@
-Hello again, to clarify: I tested the v1 patch in my radxa cm5, but since
-this v2 only contains name changes I didn't test. I added the missing
-agent tag and am sending the patch inline. Thanks.
