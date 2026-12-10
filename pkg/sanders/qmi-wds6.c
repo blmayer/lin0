@@ -967,8 +967,11 @@ static int take_ipv6(const uint8_t *buf, int n, int fresh)
 		show_addrs();
 		return 0;
 	}
+	/* Routes from router advertisements, but no SLAAC address: the
+	 * modem's address (set below, swapped by the holder when the
+	 * prefix moves) is the only one, so the panel and DNS agree. */
 	write_sys("/proc/sys/net/ipv6/conf/rmnet0/accept_ra", "2");
-	write_sys("/proc/sys/net/ipv6/conf/rmnet0/autoconf", "1");
+	write_sys("/proc/sys/net/ipv6/conf/rmnet0/autoconf", "0");
 	/* Parent must be up or rmnet_ipa0 counts every packet as tx_dropped. */
 	if (link_up("rmnet_ipa0"))
 		return -1;

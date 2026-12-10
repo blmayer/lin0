@@ -66,14 +66,18 @@ row `ipa-session` restarts the modem before dialing. Every 60 s, or when the mod
 it re-reads the address and swaps it on `rmnet0` if the prefix changed
 (the modem makes up a new interface ID on every query, so that part is
 ignored). The
-kernel also follows router advertisements on `rmnet0` (`accept_ra=2`),
-so a prefix change inside a call gets a new SLAAC address. Events go to
+kernel takes routes from router advertisements on `rmnet0`
+(`accept_ra=2`) but makes no SLAAC address (`autoconf=0`): the modem's
+address is the only global one, so the panel, DNS and the logs agree. Events go to
 `/var/log/wds6-events.txt`, counters to `/var/log/wds-stats.txt`
 (one line, rewritten). Its DPM
 Open Port sends only the hardware data port, as ModemManager does; the
 stock netmgr form (`QMI_DPM_FULL=1`) makes the modem drop uplink.
 `ifaddr IFACE 4|6` prints an address: toybox `ip` fails with "Invalid
-link" on every listing once an rmnet link exists.
+link" on every listing once an rmnet link exists (fixed by
+`patches/toybox-0002-ip-unknown-link-type.patch`, sent upstream).
+`ifaddr -w SECS IFACE 4|6` first waits for an address change on the
+interface (rtnetlink, no polling) or SECS seconds.
 
 ## Clock and web server
 
@@ -97,14 +101,23 @@ DKIM-signed by the `pre-send-terminal.pink` hook (`dkim-sign`, selector
 lebenswelt's services start from its crontab, not from init: servrian,
 dovel and the SMS watcher each have a once-a-minute line that starts
 the service unless `pgrep -x -u lebenswelt NAME` finds it, so they come
-up within a minute of boot and again after a crash. `update-dns.sh` also
-runs every minute (it exits early when the address is unchanged). Init
+up within a minute of boot and again after a crash.
+`update-dns.sh watch` is a loop: it updates DNS, then waits in
+`ifaddr -w 60 rmnet0 6` for the next address change (each redial brings
+a new prefix) or a minute, and updates again. Its crontab line runs every
+minute; a copy that finds the loop in `/tmp/update-dns.pid` exits. (A
+`pgrep -f` check cannot work there: the pattern also matches the cron
+`sh -c` that holds the command line.) After adding the new records, the
+script deletes every other AAAA and SPF record, so a run cut off by a
+dropped call leaves nothing stale. Init
 only does root's part: portfwd and the key permissions. Two toybox crond
 details:
 
 - It skips `@reboot` lines.
 - It reloads only when `/var/spool/cron/crontabs` (the directory) changes;
   after editing a crontab in place, `touch` the directory.
+- Each job runs in `sh -c`, which waits for the command; `exec` replaces
+  it with the service, or an idle shell stays behind as its parent.
 
 The crontab sets `HOME=/home/lebenswelt`: the jobs saw `HOME=/` without
 it, which breaks dovel (config through `$HOME`) and the SMS watcher.
@@ -129,7 +142,7 @@ crontab, a line that starts it every minute unless it is already
 running (toybox crond skips `@reboot` lines, so this also covers boot):
 
 ```
-* * * * * cd /home/lebenswelt && pgrep -x -u lebenswelt qmi-sms >/dev/null || .local/bin/qmi-sms watch >> log/sms.log 2>&1
+* * * * * cd /home/lebenswelt && pgrep -x -u lebenswelt qmi-sms >/dev/null || exec .local/bin/qmi-sms watch >> log/sms.log 2>&1
 ```
 
 The watcher registers for the WMS Event Report (new message indication), fetches
