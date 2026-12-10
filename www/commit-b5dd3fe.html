@@ -1,0 +1,377 @@
+<!DOCTYPE html>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>lin0 b5dd3fe</title>
+<meta name="color-scheme" content="light dark">
+<link rel=icon href=data:,>
+<style>pre{width:52ch;margin:2ch auto;white-space:pre-wrap}a{color:#ff00ff}</style>
+<pre>
+<a href=index.html>lin0</a> / <b>commit</b>
+
+<a href=log.html>log</a> | <a href=tree.html>tree</a> | <a href=refs.html>refs</a>
+
+commit b5dd3fe
+parent <a href=commit-a2e7b0e.html>a2e7b0e</a> 
+author Brian Mayer &lt;bleemayer@gmail.com&gt;
+date   2026-12-10T19:47:10-03:00
+
+    sanders: one rmnet0 address, DNS update on address change, toybox ip fix.
+
+    - qmi-wds6: autoconf=0 on rmnet0. The modem's address is the only
+      global one, so the panel, DNS and the logs agree.
+    - ifaddr -w SECS: wait for an address change (rtnetlink) or SECS.
+      update-dns.sh watch uses it to update DNS right after a redial.
+    - README: crontab services run with exec; the update-dns loop.
+    - toybox: ip link/addr print unknown link types (and rawip) instead of
+      failing with "Invalid link.". Sent upstream.
+    
+    Co-Authored-By: Claude Opus 5.5 &lt;noreply@anthropic.com&gt;
+
+<a href=tree-b5dd3fe.html>tree</a>
+
+<b>diff</b>
+
+diff --git a/patches/toybox-0002-ip-unknown-link-type.patch b/patches/toybox-0002-ip-unknown-link-type.patch
+new file mode 100644
+index 0000000..8f69333
+--- /dev/null
++++ b/patches/toybox-0002-ip-unknown-link-type.patch
+@@ -0,0 +1,65 @@
++From 78eaf0acc384895f5720ff3c533e0453f62cb500 Mon Sep 17 00:00:00 2001
++From: Brian Mayer &lt;bleemayer@gmail.com&gt;
++Date: Thu, 10 Dec 2026 11:24:23 -0300
++Subject: [PATCH] ip: show unknown link types instead of failing
++
++"ip link" and "ip addr" failed with "Invalid link." for interface types
++missing from the hwtypes table, such as the raw-IP (rmnet) links on
++Qualcomm modems.
++
++I added ARPHRD_RAWIP to the table, and a fallback so unknown types show
++their number instead of failing ("link/[519]"), as iproute2 does.
++
++Also zero the linkdata struct before use, and print the link address
++only when the interface has one.
++
++Signed-off-by: Brian Mayer &lt;bleemayer@gmail.com&gt;
++Co-Authored-By: Claude Opus 5.5 &lt;noreply@anthropic.com&gt;
++---
++ toys/pending/ip.c | 19 +++++++++++--------
++ 1 file changed, 11 insertions(+), 8 deletions(-)
++
++diff --git a/toys/pending/ip.c b/toys/pending/ip.c
++index 505c1d1..a33227f 100644
++--- a/toys/pending/ip.c
+++++ b/toys/pending/ip.c
++@@ -874,9 +874,11 @@ static int print_link_output(struct linkdata *link)
++       link-&gt;iface_idx, ((link-&gt;parent == -1) ? link-&gt;iface : toybuf), flags,
++       link-&gt;mtu, link-&gt;qdiscpline, link-&gt;state, link-&gt;txqueuelen);
++ 
++-  if (!TT.addressfamily || TT.addressfamily == AF_PACKET)
++-    xprintf("%slink/%s %s %s %s",
++-        line_feed, link-&gt;type, link-&gt;laddr, peer ,link-&gt;bcast);
+++  if (!TT.addressfamily || TT.addressfamily == AF_PACKET) {
+++    xprintf("%slink/%s", line_feed, link-&gt;type);
+++    if (*link-&gt;laddr)
+++      xprintf(" %s %s %s", link-&gt;laddr, peer, link-&gt;bcast);
+++  }
++ 
++   xputc('\n');
++ 
++@@ -910,15 +912,16 @@ static int get_link_info(struct nlmsghdr* h,struct linkdata* link,char **argv)
++     {"slip6",ARPHRD_SLIP6}, {"cslip6",ARPHRD_CSLIP6}, {"ppp",ARPHRD_PPP},
++     {"ipip",ARPHRD_TUNNEL}, {"tunnel6",ARPHRD_TUNNEL6},
++     {"gre",ARPHRD_IPGRE}, {"ip6gre",ARPHRD_IP6GRE},
++-    {"void",ARPHRD_VOID},
+++    {"void",ARPHRD_VOID}, {"rawip",ARPHRD_RAWIP},
++     {NULL,-1}};
++   char *lname = get_flag_string(hwtypes, iface-&gt;ifi_type, 0);
++ 
++-  link-&gt;next = link-&gt;prev = 0;
+++  memset(link, 0, sizeof(*link));
++   link-&gt;iface_type = iface-&gt;ifi_type;
++-  if (!lname) error_exit("Invalid link.");
++-  xstrncpy(link-&gt;type, lname, IFNAMSIZ);
++-  free(lname);
+++  if (lname) {
+++    xstrncpy(link-&gt;type, lname, IFNAMSIZ);
+++    free(lname);
+++  } else sprintf(link-&gt;type, "[%d]", iface-&gt;ifi_type);
++   link-&gt;iface_idx = iface-&gt;ifi_index;
++   link-&gt;flags = iface-&gt;ifi_flags;
++   if (*argv &amp;&amp; !strcasecmp("up",*argv) &amp;&amp; !(link-&gt;flags &amp; IFF_UP)) return 1;
++-- 
++2.54.0
++
+diff --git a/patches/upstream/0001-ip-unknown-link-type.patch b/patches/upstream/0001-ip-unknown-link-type.patch
+new file mode 100644
+index 0000000..8f69333
+--- /dev/null
++++ b/patches/upstream/0001-ip-unknown-link-type.patch
+@@ -0,0 +1,65 @@
++From 78eaf0acc384895f5720ff3c533e0453f62cb500 Mon Sep 17 00:00:00 2001
++From: Brian Mayer &lt;bleemayer@gmail.com&gt;
++Date: Thu, 10 Dec 2026 11:24:23 -0300
++Subject: [PATCH] ip: show unknown link types instead of failing
++
++"ip link" and "ip addr" failed with "Invalid link." for interface types
++missing from the hwtypes table, such as the raw-IP (rmnet) links on
++Qualcomm modems.
++
++I added ARPHRD_RAWIP to the table, and a fallback so unknown types show
++their number instead of failing ("link/[519]"), as iproute2 does.
++
++Also zero the linkdata struct before use, and print the link address
++only when the interface has one.
++
++Signed-off-by: Brian Mayer &lt;bleemayer@gmail.com&gt;
++Co-Authored-By: Claude Opus 5.5 &lt;noreply@anthropic.com&gt;
++---
++ toys/pending/ip.c | 19 +++++++++++--------
++ 1 file changed, 11 insertions(+), 8 deletions(-)
++
++diff --git a/toys/pending/ip.c b/toys/pending/ip.c
++index 505c1d1..a33227f 100644
++--- a/toys/pending/ip.c
+++++ b/toys/pending/ip.c
++@@ -874,9 +874,11 @@ static int print_link_output(struct linkdata *link)
++       link-&gt;iface_idx, ((link-&gt;parent == -1) ? link-&gt;iface : toybuf), flags,
++       link-&gt;mtu, link-&gt;qdiscpline, link-&gt;state, link-&gt;txqueuelen);
++ 
++-  if (!TT.addressfamily || TT.addressfamily == AF_PACKET)
++-    xprintf("%slink/%s %s %s %s",
++-        line_feed, link-&gt;type, link-&gt;laddr, peer ,link-&gt;bcast);
+++  if (!TT.addressfamily || TT.addressfamily == AF_PACKET) {
+++    xprintf("%slink/%s", line_feed, link-&gt;type);
+++    if (*link-&gt;laddr)
+++      xprintf(" %s %s %s", link-&gt;laddr, peer, link-&gt;bcast);
+++  }
++ 
++   xputc('\n');
++ 
++@@ -910,15 +912,16 @@ static int get_link_info(struct nlmsghdr* h,struct linkdata* link,char **argv)
++     {"slip6",ARPHRD_SLIP6}, {"cslip6",ARPHRD_CSLIP6}, {"ppp",ARPHRD_PPP},
++     {"ipip",ARPHRD_TUNNEL}, {"tunnel6",ARPHRD_TUNNEL6},
++     {"gre",ARPHRD_IPGRE}, {"ip6gre",ARPHRD_IP6GRE},
++-    {"void",ARPHRD_VOID},
+++    {"void",ARPHRD_VOID}, {"rawip",ARPHRD_RAWIP},
++     {NULL,-1}};
++   char *lname = get_flag_string(hwtypes, iface-&gt;ifi_type, 0);
++ 
++-  link-&gt;next = link-&gt;prev = 0;
+++  memset(link, 0, sizeof(*link));
++   link-&gt;iface_type = iface-&gt;ifi_type;
++-  if (!lname) error_exit("Invalid link.");
++-  xstrncpy(link-&gt;type, lname, IFNAMSIZ);
++-  free(lname);
+++  if (lname) {
+++    xstrncpy(link-&gt;type, lname, IFNAMSIZ);
+++    free(lname);
+++  } else sprintf(link-&gt;type, "[%d]", iface-&gt;ifi_type);
++   link-&gt;iface_idx = iface-&gt;ifi_index;
++   link-&gt;flags = iface-&gt;ifi_flags;
++   if (*argv &amp;&amp; !strcasecmp("up",*argv) &amp;&amp; !(link-&gt;flags &amp; IFF_UP)) return 1;
++-- 
++2.54.0
++
+diff --git a/pkg/sanders/README.md b/pkg/sanders/README.md
+index b56b95f..c29840e 100644
+--- a/pkg/sanders/README.md
++++ b/pkg/sanders/README.md
+@@ -66,14 +66,18 @@ row `ipa-session` restarts the modem before dialing. Every 60 s, or when the mod
+ it re-reads the address and swaps it on `rmnet0` if the prefix changed
+ (the modem makes up a new interface ID on every query, so that part is
+ ignored). The
+-kernel also follows router advertisements on `rmnet0` (`accept_ra=2`),
+-so a prefix change inside a call gets a new SLAAC address. Events go to
++kernel takes routes from router advertisements on `rmnet0`
++(`accept_ra=2`) but makes no SLAAC address (`autoconf=0`): the modem's
++address is the only global one, so the panel, DNS and the logs agree. Events go to
+ `/var/log/wds6-events.txt`, counters to `/var/log/wds-stats.txt`
+ (one line, rewritten). Its DPM
+ Open Port sends only the hardware data port, as ModemManager does; the
+ stock netmgr form (`QMI_DPM_FULL=1`) makes the modem drop uplink.
+ `ifaddr IFACE 4|6` prints an address: toybox `ip` fails with "Invalid
+-link" on every listing once an rmnet link exists.
++link" on every listing once an rmnet link exists (fixed by
++`patches/toybox-0002-ip-unknown-link-type.patch`, sent upstream).
++`ifaddr -w SECS IFACE 4|6` first waits for an address change on the
++interface (rtnetlink, no polling) or SECS seconds.
+ 
+ ## Clock and web server
+ 
+@@ -97,14 +101,23 @@ DKIM-signed by the `pre-send-terminal.pink` hook (`dkim-sign`, selector
+ lebenswelt's services start from its crontab, not from init: servrian,
+ dovel and the SMS watcher each have a once-a-minute line that starts
+ the service unless `pgrep -x -u lebenswelt NAME` finds it, so they come
+-up within a minute of boot and again after a crash. `update-dns.sh` also
+-runs every minute (it exits early when the address is unchanged). Init
++up within a minute of boot and again after a crash.
++`update-dns.sh watch` is a loop: it updates DNS, then waits in
++`ifaddr -w 60 rmnet0 6` for the next address change (each redial brings
++a new prefix) or a minute, and updates again. Its crontab line runs every
++minute; a copy that finds the loop in `/tmp/update-dns.pid` exits. (A
++`pgrep -f` check cannot work there: the pattern also matches the cron
++`sh -c` that holds the command line.) After adding the new records, the
++script deletes every other AAAA and SPF record, so a run cut off by a
++dropped call leaves nothing stale. Init
+ only does root's part: portfwd and the key permissions. Two toybox crond
+ details:
+ 
+ - It skips `@reboot` lines.
+ - It reloads only when `/var/spool/cron/crontabs` (the directory) changes;
+   after editing a crontab in place, `touch` the directory.
++- Each job runs in `sh -c`, which waits for the command; `exec` replaces
++  it with the service, or an idle shell stays behind as its parent.
+ 
+ The crontab sets `HOME=/home/lebenswelt`: the jobs saw `HOME=/` without
+ it, which breaks dovel (config through `$HOME`) and the SMS watcher.
+@@ -129,7 +142,7 @@ crontab, a line that starts it every minute unless it is already
+ running (toybox crond skips `@reboot` lines, so this also covers boot):
+ 
+ ```
+-* * * * * cd /home/lebenswelt &amp;&amp; pgrep -x -u lebenswelt qmi-sms &gt;/dev/null || .local/bin/qmi-sms watch &gt;&gt; log/sms.log 2&gt;&amp;1
++* * * * * cd /home/lebenswelt &amp;&amp; pgrep -x -u lebenswelt qmi-sms &gt;/dev/null || exec .local/bin/qmi-sms watch &gt;&gt; log/sms.log 2&gt;&amp;1
+ ```
+ 
+ The watcher registers for the WMS Event Report (new message indication), fetches
+diff --git a/pkg/sanders/ifaddr.c b/pkg/sanders/ifaddr.c
+index 6b284ee..c059a4c 100644
+--- a/pkg/sanders/ifaddr.c
++++ b/pkg/sanders/ifaddr.c
+@@ -7,14 +7,28 @@
+  * toybox ip fails with "Invalid link" on every listing once an rmnet
+  * link exists (it rejects the raw-IP link type), so panel-status uses
+  * this instead. getifaddrs() does not care about the link type.
++ *
++ *   ifaddr -w 60 rmnet0 6
++ *
++ * waits until an address of that family is added to or removed from
++ * the interface (rtnetlink event, no polling), or until 60 s pass,
++ * then prints the address as above. update-dns.sh uses it to update
++ * DNS right after a redial. Events that come in a burst (old address
++ * gone, new one added) are let settle for 2 s first.
+  */
+ #include &lt;arpa/inet.h&gt;
+ #include &lt;ifaddrs.h&gt;
++#include &lt;linux/netlink.h&gt;
++#include &lt;linux/rtnetlink.h&gt;
++#include &lt;net/if.h&gt;
++#include &lt;poll.h&gt;
+ #include &lt;netinet/in.h&gt;
+ #include &lt;stdio.h&gt;
+ #include &lt;stdlib.h&gt;
+ #include &lt;string.h&gt;
+ #include &lt;sys/socket.h&gt;
++#include &lt;time.h&gt;
++#include &lt;unistd.h&gt;
+ 
+ static int prefix_len(const unsigned char *m, int n)
+ {
+@@ -32,6 +46,67 @@ static int prefix_len(const unsigned char *m, int n)
+ 	return bits;
+ }
+ 
++/* 1 if buf holds an address event of family fam on interface name. */
++static int is_change(const char *buf, int len, int fam, const char *name)
++{
++	const struct nlmsghdr *h;
++	char ifn[IF_NAMESIZE];
++
++	for (h = (const struct nlmsghdr *)buf; NLMSG_OK(h, len);
++	     h = NLMSG_NEXT(h, len)) {
++		const struct ifaddrmsg *m = NLMSG_DATA(h);
++
++		if (h-&gt;nlmsg_type != RTM_NEWADDR &amp;&amp; h-&gt;nlmsg_type != RTM_DELADDR)
++			continue;
++		if (m-&gt;ifa_family != fam)
++			continue;
++		/* The link may already be gone (the call ended): count that. */
++		if (!if_indextoname(m-&gt;ifa_index, ifn) || !strcmp(ifn, name))
++			return 1;
++	}
++	return 0;
++}
++
++/* Block until an address change on name, or secs seconds. */
++static void wait_change(const char *name, int fam, int secs)
++{
++	struct sockaddr_nl sa;
++	struct pollfd p;
++	char buf[8192];
++	time_t end = time(NULL) + secs;
++	int fd, seen = 0;
++
++	fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_ROUTE);
++	if (fd &lt; 0) {
++		perror("netlink");
++		sleep(secs);
++		return;
++	}
++	memset(&amp;sa, 0, sizeof(sa));
++	sa.nl_family = AF_NETLINK;
++	sa.nl_groups = fam == AF_INET ? RTMGRP_IPV4_IFADDR : RTMGRP_IPV6_IFADDR;
++	if (bind(fd, (struct sockaddr *)&amp;sa, sizeof(sa)) &lt; 0) {
++		perror("netlink bind");
++		close(fd);
++		sleep(secs);
++		return;
++	}
++	p.fd = fd;
++	p.events = POLLIN;
++	for (;;) {
++		int left = (int)(end - time(NULL)), n;
++
++		if (seen)
++			left = 2; /* settle: stop once 2 s pass without events */
++		if (left &lt;= 0 || poll(&amp;p, 1, left * 1000) &lt;= 0)
++			break;
++		n = (int)recv(fd, buf, sizeof(buf), 0);
++		if (n &gt; 0 &amp;&amp; is_change(buf, n, fam, name))
++			seen = 1;
++	}
++	close(fd);
++}
++
+ int main(int argc, char **argv)
+ {
+ 	struct ifaddrs *ifa, *a;
+@@ -39,11 +114,20 @@ int main(int argc, char **argv)
+ 	char buf[INET6_ADDRSTRLEN];
+ 	int rc = 1;
+ 
++	int wait = 0;
++
++	if (argc == 5 &amp;&amp; !strcmp(argv[1], "-w")) {
++		wait = atoi(argv[2]);
++		argv += 2;
++		argc -= 2;
++	}
+ 	if (argc != 3 || (strcmp(argv[2], "4") &amp;&amp; strcmp(argv[2], "6"))) {
+-		fprintf(stderr, "usage: ifaddr IFACE 4|6\n");
++		fprintf(stderr, "usage: ifaddr [-w SECS] IFACE 4|6\n");
+ 		return 2;
+ 	}
+ 	fam = argv[2][0] == '4' ? AF_INET : AF_INET6;
++	if (wait &gt; 0)
++		wait_change(argv[1], fam, wait);
+ 	if (getifaddrs(&amp;ifa) &lt; 0) {
+ 		perror("getifaddrs");
+ 		return 1;
+diff --git a/pkg/sanders/qmi-wds6.c b/pkg/sanders/qmi-wds6.c
+index cfe5616..0fcce3f 100644
+--- a/pkg/sanders/qmi-wds6.c
++++ b/pkg/sanders/qmi-wds6.c
+@@ -967,8 +967,11 @@ static int take_ipv6(const uint8_t *buf, int n, int fresh)
+ 		show_addrs();
+ 		return 0;
+ 	}
++	/* Routes from router advertisements, but no SLAAC address: the
++	 * modem's address (set below, swapped by the holder when the
++	 * prefix moves) is the only one, so the panel and DNS agree. */
+ 	write_sys("/proc/sys/net/ipv6/conf/rmnet0/accept_ra", "2");
+-	write_sys("/proc/sys/net/ipv6/conf/rmnet0/autoconf", "1");
++	write_sys("/proc/sys/net/ipv6/conf/rmnet0/autoconf", "0");
+ 	/* Parent must be up or rmnet_ipa0 counts every packet as tx_dropped. */
+ 	if (link_up("rmnet_ipa0"))
+ 		return -1;
+</pre>

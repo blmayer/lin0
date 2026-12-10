@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>lin0 tree aae4687</title>
+<title>lin0 tree b5dd3fe</title>
 <meta name="color-scheme" content="light dark">
 <link rel=icon href=data:,>
 <style>pre{width:52ch;margin:2ch auto;white-space:pre-wrap}a{color:#ff00ff}</style>
@@ -10,8 +10,8 @@
 
 <a href=log.html>log</a> | <a href=tree.html>tree</a> | <a href=refs.html>refs</a>
 
-commit <a href=commit-aae4687.html>aae4687</a>
-sanders: event-driven SMS, user services from cron, stall redial, root SSH.
+commit <a href=commit-b5dd3fe.html>b5dd3fe</a>
+sanders: one rmnet0 address, DNS update on address change, toybox ip fix.
 
 size    perm    path                                
 ------  ------  ------------------------------------
@@ -65,12 +65,14 @@ size    perm    path
    37K  100644  patches/sanders-7.2/linux-sanders-00
     1K  100644  patches/tcc-0001-added-ld-path-for-b
     1K  100644  patches/toybox-0001-getty-show-issue
+    2K  100644  patches/toybox-0002-ip-unknown-link-
     2K  100644  patches/upstream/0001-arm64-dts-rock
+    2K  100644  patches/upstream/0001-ip-unknown-lin
    195  100644  patches/upstream/cover-letter.txt   
      0  100644  pkg/.gitkeep                        
-    7K  100644  pkg/sanders/README.md               
+    8K  100644  pkg/sanders/README.md               
     1K  100644  pkg/sanders/bamread.c               
-    1K  100644  pkg/sanders/ifaddr.c                
+    4K  100644  pkg/sanders/ifaddr.c                
     5K  100755  pkg/sanders/init                    
     1K  100644  pkg/sanders/ipa-regdump.sh          
     4K  100755  pkg/sanders/ipa-session             
@@ -120,6 +122,7 @@ size    perm    path
   387K  100644  www/commit-1d0bb3b.html             
     6K  100644  www/commit-1e33419.html             
   177K  100644  www/commit-1f27578.html             
+   45K  100644  www/commit-1fee983.html             
    700  100644  www/commit-27fbf17.html             
    835  100644  www/commit-2a07fe6.html             
    48K  100644  www/commit-2b60118.html             
@@ -185,6 +188,7 @@ size    perm    path
     2M  100644  www/commit-a9a4280.html             
    63K  100644  www/commit-aa97285.html             
     1M  100644  www/commit-aaa965d.html             
+   27K  100644  www/commit-aae4687.html             
     8K  100644  www/commit-ac4a837.html             
     1K  100644  www/commit-addf8e0.html             
     3K  100644  www/commit-afeb288.html             
@@ -238,7 +242,7 @@ size    perm    path
     9K  100644  www/commit-fe76b98.html             
     2K  100644  www/commit-feede66.html             
     5K  100644  www/index.html                      
-   11K  100644  www/log.html                        
+   12K  100644  www/log.html                        
    933  100644  www/refs.html                       
     3M  100644  www/rootfs-arm64.tar.gz             
    14M  100644  www/rootfs-hpelitedesk.tar.gz       
@@ -268,6 +272,7 @@ size    perm    path
     1K  100644  www/tree-1d0bb3b.html               
     1K  100644  www/tree-1e33419.html               
    898  100644  www/tree-1f27578.html               
+   19K  100644  www/tree-1fee983.html               
     2K  100644  www/tree-27fbf17.html               
     1K  100644  www/tree-2a07fe6.html               
    18K  100644  www/tree-2b60118.html               
@@ -333,6 +338,7 @@ size    perm    path
    13K  100644  www/tree-a9a4280.html               
     2K  100644  www/tree-aa97285.html               
    18K  100644  www/tree-aaa965d.html               
+   19K  100644  www/tree-aae4687.html               
    17K  100644  www/tree-ac4a837.html               
     1K  100644  www/tree-addf8e0.html               
    13K  100644  www/tree-afeb288.html               
