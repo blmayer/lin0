@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>lin0 tree 4909839</title>
+<title>lin0 tree 04b97d2</title>
 <meta name="color-scheme" content="light dark">
 <link rel=icon href=data:,>
 <style>pre{width:52ch;margin:2ch auto;white-space:pre-wrap}a{color:#ff00ff}</style>
@@ -10,8 +10,8 @@
 
 <a href=log.html>log</a> | <a href=tree.html>tree</a> | <a href=refs.html>refs</a>
 
-commit <a href=commit-4909839.html>4909839</a>
-patches: drop the HYM8563 RTC patch for the Radxa CM5 IO, now in mainline.
+commit <a href=commit-04b97d2.html>04b97d2</a>
+sanders: split the modem session from address setup.
 
 size    perm    path                                
 ------  ------  ------------------------------------
@@ -65,22 +65,27 @@ size    perm    path
     1K  100644  patches/tcc-0001-added-ld-path-for-b
     2K  100644  patches/toybox-0002-ip-unknown-link-
      0  100644  pkg/.gitkeep                        
-    8K  100644  pkg/sanders/README.md               
+    9K  100644  pkg/sanders/README.md               
     1K  100644  pkg/sanders/bamread.c               
     4K  100644  pkg/sanders/ifaddr.c                
     5K  100755  pkg/sanders/init                    
     1K  100644  pkg/sanders/ipa-regdump.sh          
-    4K  100755  pkg/sanders/ipa-session             
+    5K  100755  pkg/sanders/ipa-session             
     1K  100644  pkg/sanders/lineage-capture.sh      
+   10K  100644  pkg/sanders/modem-addr.c            
     2K  100755  pkg/sanders/modem-start             
+   265  100644  pkg/sanders/modem.example           
     7K  100755  pkg/sanders/panel-status            
    946  100644  pkg/sanders/peek.c                  
    844  100644  pkg/sanders/poke.c                  
     4K  100644  pkg/sanders/portfwd.c               
     1K  100644  pkg/sanders/qmap-send.c             
+    45  100644  pkg/sanders/qmi                     
+    4K  100644  pkg/sanders/qmi-hook.h              
    16K  100644  pkg/sanders/qmi-online.c            
-   29K  100644  pkg/sanders/qmi-sms.c               
-   35K  100644  pkg/sanders/qmi-wds6.c              
+   33K  100644  pkg/sanders/qmi-sms.c               
+   133  100644  pkg/sanders/qmi-sms.h               
+   33K  100644  pkg/sanders/qmi-wds6.c              
     3K  100644  pkg/sanders/sntp.c                  
    26M  100644  rootfs-radxacm5io.tar.gz            
    521  100755  scripts/after-boot.sh               
@@ -118,6 +123,7 @@ size    perm    path
     6K  100644  www/commit-1e33419.html             
   177K  100644  www/commit-1f27578.html             
    45K  100644  www/commit-1fee983.html             
+   47K  100644  www/commit-22e12aa.html             
    700  100644  www/commit-27fbf17.html             
    835  100644  www/commit-2a07fe6.html             
    48K  100644  www/commit-2b60118.html             
@@ -135,6 +141,7 @@ size    perm    path
     1K  100644  www/commit-4281fc8.html             
     1K  100644  www/commit-45683c6.html             
    759  100644  www/commit-4862ebc.html             
+    6K  100644  www/commit-4909839.html             
     1K  100644  www/commit-49c4c9d.html             
    42K  100644  www/commit-4d404e6.html             
     5K  100644  www/commit-515f430.html             
@@ -274,6 +281,7 @@ size    perm    path
     1K  100644  www/tree-1e33419.html               
    898  100644  www/tree-1f27578.html               
    19K  100644  www/tree-1fee983.html               
+   20K  100644  www/tree-22e12aa.html               
     2K  100644  www/tree-27fbf17.html               
     1K  100644  www/tree-2a07fe6.html               
    18K  100644  www/tree-2b60118.html               
@@ -291,6 +299,7 @@ size    perm    path
    900  100644  www/tree-4281fc8.html               
    14K  100644  www/tree-45683c6.html               
     1K  100644  www/tree-4862ebc.html               
+   20K  100644  www/tree-4909839.html               
     1K  100644  www/tree-49c4c9d.html               
    18K  100644  www/tree-4d404e6.html               
     1K  100644  www/tree-515f430.html               
