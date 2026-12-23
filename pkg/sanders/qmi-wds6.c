@@ -1,4 +1,5 @@
-/* IPv6-only WDS session on APN zap.vivo.com.br, bound to the IPA port. */
+/* Data session for one line of /etc/modem. Addresses go through modem-addr. */
+#define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/if_link.h>
@@ -13,7 +14,12 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/time.h>
+#include <sys/un.h>
+#include <grp.h>
+#include <pwd.h>
 #include <unistd.h>
+#include "qmi-hook.h"
+#include "qmi-sms.h"
 
 #define QMI_REQUEST  0
 #define QMI_RESPONSE 2
@@ -29,13 +35,18 @@
 #define DPM_OPEN     0x0020
 #define IP_IPV6      6
 #define EP_EMBEDDED  4
-#define MUX_ID       1
 #define AGG_QMAP     5	/* basic 4-byte MAP, IPA 2.6L */
 #define AGG_QMAPV3   7
 #define LINK_RAW_IP  2
 
-static const char apn[] = "zap.vivo.com.br";
-static const char rmnet_name[] = "rmnet0";
+static char apn[64];
+static char rmnet_name[32];
+static char cfg_parent[32];
+static char cfg_user[32];
+static char sms_dir[256];
+static int mux_id;
+static int cfg_family;
+static uint32_t cfg_sub = 1;
 
 /* Address this run put on rmnet0, so the holder can swap it when the
  * network hands out a new one.
@@ -457,52 +468,44 @@ static void walk_profiles(int sock, uint32_t node, uint32_t port, uint16_t *txn,
 	fflush(stdout);
 }
 
-static int nl_put(char *buf, int off, int max, int type, const void *data, int len)
-{
-	struct rtattr *rta;
-	int alen = RTA_LENGTH(len);
-	if (off < 0 || off + RTA_ALIGN(alen) > max)
-		return -1;
-	rta = (struct rtattr *)(buf + off);
-	rta->rta_type = (unsigned short)type;
-	rta->rta_len = (unsigned short)alen;
-	if (len)
-		memcpy(RTA_DATA(rta), data, len);
-	return off + RTA_ALIGN(alen);
-}
+static int addr_fd = -1;
 
-static int nl_ack(int fd)
+/* One line to modem-addr, which is root. Reply is "ok" or "err". */
+static int root_line(const char *line)
 {
-	char buf[512];
-	struct nlmsghdr *nh;
-	int n = recv(fd, buf, sizeof(buf), 0);
-	if (n < (int)sizeof(*nh))
-		return -1;
-	nh = (struct nlmsghdr *)buf;
-	if (nh->nlmsg_type == NLMSG_ERROR) {
-		struct nlmsgerr *err = NLMSG_DATA(nh);
-		if (err->error) {
-			errno = -err->error;
+	char buf[128];
+	int n = 0, c;
+
+	if (addr_fd < 0) {
+		struct sockaddr_un sa;
+
+		addr_fd = socket(AF_UNIX, SOCK_STREAM, 0);
+		if (addr_fd < 0)
+			return -1;
+		memset(&sa, 0, sizeof(sa));
+		sa.sun_family = AF_UNIX;
+		snprintf(sa.sun_path, sizeof(sa.sun_path), "/run/modem-addr.sock");
+		if (connect(addr_fd, (void *)&sa, sizeof(sa))) {
+			close(addr_fd);
+			addr_fd = -1;
 			return -1;
 		}
-		return 0;
 	}
-	return 0;
-}
-
-static int nl_open(void)
-{
-	struct sockaddr_nl sa;
-	int fd = socket(AF_NETLINK, SOCK_RAW, NETLINK_ROUTE);
-	if (fd < 0)
-		return -1;
-	memset(&sa, 0, sizeof(sa));
-	sa.nl_family = AF_NETLINK;
-	if (bind(fd, (void *)&sa, sizeof(sa))) {
-		close(fd);
+	if (write(addr_fd, line, strlen(line)) < 0 || write(addr_fd, "\n", 1) != 1) {
+		close(addr_fd);
+		addr_fd = -1;
 		return -1;
 	}
-	return fd;
+	while (n < (int)sizeof(buf) - 1) {
+		c = (int)read(addr_fd, buf + n, 1);
+		if (c <= 0)
+			break;
+		if (buf[n] == '\n')
+			break;
+		n += c;
+	}
+	buf[n] = 0;
+	return strncmp(buf, "ok", 2) ? -1 : 0;
 }
 
 static int put_u32_raw(uint8_t *d, uint32_t v)
@@ -547,7 +550,7 @@ static int dpm_open_body(uint8_t *body, uint32_t iface, uint32_t rx, uint32_t tx
 
 	e = 0;
 	elem[e++] = 1;
-	e += put_qstr(elem + e, "rmnet0");
+	e += put_qstr(elem + e, rmnet_name);
 	e += put_u32_raw(elem + e, EP_EMBEDDED);
 	e += put_u32_raw(elem + e, iface);
 	n += put_tlv(body + n, 0x10, elem, e);
@@ -557,7 +560,7 @@ static int dpm_open_body(uint8_t *body, uint32_t iface, uint32_t rx, uint32_t tx
 	e = 0;
 	elem[e++] = 1;
 	e += put_u32_raw(elem + e, EP_EMBEDDED);
-	e += put_u32_raw(elem + e, MUX_ID);
+	e += put_u32_raw(elem + e, mux_id);
 	e += put_qstr(elem + e, "rmnet_data0");
 	n += put_tlv(body + n, 0x12, elem, e);
 	return n;
@@ -565,256 +568,87 @@ static int dpm_open_body(uint8_t *body, uint32_t iface, uint32_t rx, uint32_t tx
 
 static int link_del(const char *name)
 {
-	char buf[128];
-	struct nlmsghdr *nh;
-	struct ifinfomsg *ifi;
-	unsigned idx = if_nametoindex(name);
-	int fd, rc;
+	char cmd[64];
 
-	if (!idx)
-		return 0;
-	fd = nl_open();
-	if (fd < 0)
-		return -1;
-	memset(buf, 0, sizeof(buf));
-	nh = (struct nlmsghdr *)buf;
-	nh->nlmsg_type = RTM_DELLINK;
-	nh->nlmsg_flags = NLM_F_REQUEST | NLM_F_ACK;
-	ifi = NLMSG_DATA(nh);
-	ifi->ifi_family = AF_UNSPEC;
-	ifi->ifi_index = (int)idx;
-	nh->nlmsg_len = NLMSG_LENGTH(sizeof(*ifi));
-	rc = send(fd, buf, nh->nlmsg_len, 0);
-	if (rc < 0 || nl_ack(fd)) {
-		close(fd);
-		return -1;
-	}
-	close(fd);
-	return 0;
+	snprintf(cmd, sizeof(cmd), "down %s", name);
+	return root_line(cmd);
 }
 
 static int rmnet_add(void)
 {
-	char buf[512];
-	struct nlmsghdr *nh;
-	struct ifinfomsg *ifi;
-	struct rtattr *linkinfo, *data;
-	struct ifla_rmnet_flags flags;
-	uint32_t parent;
-	uint16_t mux = MUX_ID;
-	int fd, off, li, di;
-	int rc;
+	char cmd[96];
 
-	parent = if_nametoindex("rmnet_ipa0");
-	if (!parent) {
-		printf("rmnet_ipa0: %s\n", strerror(errno));
-		return -1;
-	}
 	if (if_nametoindex(rmnet_name)) {
-		/* Left over from an earlier call: drop it with its
-		 * addresses and routes, which belong to that call.
-		 */
 		if (link_del(rmnet_name))
-			printf("del %s: %s\n", rmnet_name, strerror(errno));
+			printf("del %s failed\n", rmnet_name);
 		else
 			printf("deleted old %s\n", rmnet_name);
 	}
-	fd = nl_open();
-	if (fd < 0) {
-		printf("netlink: %s\n", strerror(errno));
+	snprintf(cmd, sizeof(cmd), "link %s %s %d", rmnet_name, cfg_parent, mux_id);
+	if (root_line(cmd)) {
+		printf("add %s mux %d failed\n", rmnet_name, mux_id);
 		return -1;
 	}
-	memset(buf, 0, sizeof(buf));
-	nh = (struct nlmsghdr *)buf;
-	nh->nlmsg_type = RTM_NEWLINK;
-	nh->nlmsg_flags = NLM_F_REQUEST | NLM_F_ACK | NLM_F_CREATE | NLM_F_EXCL;
-	nh->nlmsg_seq = 1;
-	ifi = NLMSG_DATA(nh);
-	ifi->ifi_family = AF_UNSPEC;
-	off = NLMSG_LENGTH(sizeof(*ifi));
-	off = nl_put(buf, off, sizeof(buf), IFLA_IFNAME, rmnet_name, sizeof(rmnet_name));
-	off = nl_put(buf, off, sizeof(buf), IFLA_LINK, &parent, 4);
-	li = off;
-	linkinfo = (struct rtattr *)(buf + off);
-	linkinfo->rta_type = IFLA_LINKINFO;
-	off += RTA_LENGTH(0);
-	off = nl_put(buf, off, sizeof(buf), IFLA_INFO_KIND, "rmnet", 6);
-	di = off;
-	data = (struct rtattr *)(buf + off);
-	data->rta_type = IFLA_INFO_DATA;
-	off += RTA_LENGTH(0);
-	off = nl_put(buf, off, sizeof(buf), IFLA_RMNET_MUX_ID, &mux, sizeof(mux));
-	flags.flags = RMNET_FLAGS_INGRESS_DEAGGREGATION;
-	flags.mask = RMNET_FLAGS_INGRESS_DEAGGREGATION;
-	off = nl_put(buf, off, sizeof(buf), IFLA_RMNET_FLAGS, &flags, sizeof(flags));
-	if (off < 0) {
-		printf("rmnet attribute overflow\n");
-		close(fd);
-		return -1;
-	}
-	data->rta_len = (unsigned short)(off - di);
-	off = di + RTA_ALIGN(data->rta_len);
-	linkinfo->rta_len = (unsigned short)(off - li);
-	off = li + RTA_ALIGN(linkinfo->rta_len);
-	nh->nlmsg_len = (unsigned)off;
-	rc = send(fd, buf, off, 0);
-	if (rc < 0 || nl_ack(fd)) {
-		printf("add %s mux %u: %s\n", rmnet_name, MUX_ID, strerror(errno));
-		close(fd);
-		return -1;
-	}
-	close(fd);
-	printf("added %s on rmnet_ipa0 mux %u\n", rmnet_name, MUX_ID);
+	printf("added %s on %s mux %d\n", rmnet_name, cfg_parent, mux_id);
 	return 0;
 }
 
 static int link_up(const char *name)
 {
-	char buf[128];
-	struct nlmsghdr *nh;
-	struct ifinfomsg *ifi;
-	int fd, off, rc;
-	unsigned ifindex = if_nametoindex(name);
+	char cmd[64];
 
-	if (!ifindex)
-		return -1;
-	fd = nl_open();
-	if (fd < 0)
-		return -1;
-	memset(buf, 0, sizeof(buf));
-	nh = (struct nlmsghdr *)buf;
-	nh->nlmsg_type = RTM_NEWLINK;
-	nh->nlmsg_flags = NLM_F_REQUEST | NLM_F_ACK;
-	ifi = NLMSG_DATA(nh);
-	ifi->ifi_family = AF_UNSPEC;
-	ifi->ifi_index = (int)ifindex;
-	ifi->ifi_flags = IFF_UP;
-	ifi->ifi_change = IFF_UP;
-	off = NLMSG_LENGTH(sizeof(*ifi));
-	nh->nlmsg_len = (unsigned)off;
-	rc = send(fd, buf, off, 0);
-	if (rc < 0 || nl_ack(fd)) {
-		printf("link up %s: %s\n", name, strerror(errno));
-		close(fd);
+	snprintf(cmd, sizeof(cmd), "up %s", name);
+	if (root_line(cmd)) {
+		printf("link up %s failed\n", name);
 		return -1;
 	}
-	close(fd);
 	printf("%s up\n", name);
 	return 0;
 }
 
-static void write_sys(const char *path, const char *val)
-{
-	int fd = open(path, O_WRONLY);
-	if (fd < 0) {
-		printf("open %s: %s\n", path, strerror(errno));
-		return;
-	}
-	if (write(fd, val, strlen(val)) < 0)
-		printf("write %s: %s\n", path, strerror(errno));
-	close(fd);
-}
+static void format_ipv6(char *dst, int cap, const uint8_t a[16]);
 
 static int addr_add(unsigned ifindex, const uint8_t addr[16], int prefix)
 {
-	char buf[256];
-	struct nlmsghdr *nh;
-	struct ifaddrmsg *ifa;
-	int fd, off, rc;
+	char cmd[96], ip[64];
 
-	fd = nl_open();
-	if (fd < 0)
-		return -1;
-	memset(buf, 0, sizeof(buf));
-	nh = (struct nlmsghdr *)buf;
-	nh->nlmsg_type = RTM_NEWADDR;
-	nh->nlmsg_flags = NLM_F_REQUEST | NLM_F_ACK | NLM_F_CREATE | NLM_F_REPLACE;
-	ifa = NLMSG_DATA(nh);
-	ifa->ifa_family = AF_INET6;
-	ifa->ifa_prefixlen = (uint8_t)prefix;
-	ifa->ifa_flags = IFA_F_NODAD;
-	ifa->ifa_scope = (addr[0] == 0xfe && (addr[1] & 0xc0) == 0x80) ?
-		RT_SCOPE_LINK : RT_SCOPE_UNIVERSE;
-	ifa->ifa_index = ifindex;
-	off = NLMSG_LENGTH(sizeof(*ifa));
-	off = nl_put(buf, off, sizeof(buf), IFA_LOCAL, addr, 16);
-	off = nl_put(buf, off, sizeof(buf), IFA_ADDRESS, addr, 16);
-	nh->nlmsg_len = (unsigned)off;
-	rc = send(fd, buf, off, 0);
-	if (rc < 0 || nl_ack(fd)) {
-		printf("addr add: %s\n", strerror(errno));
-		close(fd);
+	(void)ifindex;
+	format_ipv6(ip, sizeof(ip), addr);
+	snprintf(cmd, sizeof(cmd), "addr %s %s/%d", rmnet_name, ip, prefix);
+	if (root_line(cmd)) {
+		printf("addr add failed\n");
 		return -1;
 	}
-	close(fd);
 	print_ipv6("assigned", addr, 17);
 	return 0;
 }
 
 static int addr_del(unsigned ifindex, const uint8_t addr[16], int prefix)
 {
-	char buf[256];
-	struct nlmsghdr *nh;
-	struct ifaddrmsg *ifa;
-	int fd, off, rc;
+	char cmd[96], ip[64];
 
-	fd = nl_open();
-	if (fd < 0)
-		return -1;
-	memset(buf, 0, sizeof(buf));
-	nh = (struct nlmsghdr *)buf;
-	nh->nlmsg_type = RTM_DELADDR;
-	nh->nlmsg_flags = NLM_F_REQUEST | NLM_F_ACK;
-	ifa = NLMSG_DATA(nh);
-	ifa->ifa_family = AF_INET6;
-	ifa->ifa_prefixlen = (uint8_t)prefix;
-	ifa->ifa_index = ifindex;
-	off = NLMSG_LENGTH(sizeof(*ifa));
-	off = nl_put(buf, off, sizeof(buf), IFA_LOCAL, addr, 16);
-	nh->nlmsg_len = (unsigned)off;
-	rc = send(fd, buf, off, 0);
-	rc = (rc < 0 || nl_ack(fd)) ? -1 : 0;
-	close(fd);
-	return rc;
+	(void)ifindex;
+	format_ipv6(ip, sizeof(ip), addr);
+	snprintf(cmd, sizeof(cmd), "addr-del %s %s/%d", rmnet_name, ip, prefix);
+	return root_line(cmd);
 }
 
 static int route_add(unsigned ifindex, const uint8_t gw[16])
 {
-	char buf[256];
-	struct nlmsghdr *nh;
-	struct rtmsg *rt;
-	int fd, off, rc;
-	int any = 0;
-	int i;
+	char cmd[96], ip[64];
+	int i, any = 0;
 
+	(void)ifindex;
 	for (i = 0; i < 16; i++)
 		any |= gw[i];
 	if (!any)
 		return 0;
-	fd = nl_open();
-	if (fd < 0)
-		return -1;
-	memset(buf, 0, sizeof(buf));
-	nh = (struct nlmsghdr *)buf;
-	nh->nlmsg_type = RTM_NEWROUTE;
-	nh->nlmsg_flags = NLM_F_REQUEST | NLM_F_ACK | NLM_F_CREATE | NLM_F_REPLACE;
-	rt = NLMSG_DATA(nh);
-	rt->rtm_family = AF_INET6;
-	rt->rtm_table = RT_TABLE_MAIN;
-	rt->rtm_protocol = RTPROT_STATIC;
-	rt->rtm_scope = RT_SCOPE_UNIVERSE;
-	rt->rtm_type = RTN_UNICAST;
-	off = NLMSG_LENGTH(sizeof(*rt));
-	off = nl_put(buf, off, sizeof(buf), RTA_GATEWAY, gw, 16);
-	off = nl_put(buf, off, sizeof(buf), RTA_OIF, &ifindex, 4);
-	nh->nlmsg_len = (unsigned)off;
-	rc = send(fd, buf, off, 0);
-	if (rc < 0 || nl_ack(fd)) {
-		printf("default route: %s\n", strerror(errno));
-		close(fd);
+	format_ipv6(ip, sizeof(ip), gw);
+	snprintf(cmd, sizeof(cmd), "route %s %s", rmnet_name, ip);
+	if (root_line(cmd)) {
+		printf("default route failed\n");
 		return -1;
 	}
-	close(fd);
 	print_ipv6("default via", gw, 16);
 	return 0;
 }
@@ -855,28 +689,21 @@ static int addr_any(const uint8_t a[16])
 
 static void write_resolv(const uint8_t dns[][16], int n)
 {
-	char body[256];
-	int fd, off = 0, i;
+	char cmd[160];
+	int i, used = 0;
 
+	snprintf(cmd, sizeof(cmd), "dns");
 	for (i = 0; i < n; i++) {
 		char ip[64];
 		if (addr_any(dns[i]))
 			continue;
 		format_ipv6(ip, sizeof(ip), dns[i]);
-		off += snprintf(body + off, sizeof(body) - off,
-				"nameserver %s\n", ip);
+		snprintf(cmd + strlen(cmd), sizeof(cmd) - strlen(cmd), " %s", ip);
 		printf("dns %s\n", ip);
+		used = 1;
 	}
-	if (!off)
-		return;
-	fd = open("/etc/resolv.conf", O_WRONLY | O_CREAT | O_TRUNC, 0644);
-	if (fd < 0) {
-		printf("resolv.conf: %s\n", strerror(errno));
-		return;
-	}
-	if (write(fd, body, off) != off)
-		printf("resolv.conf write: %s\n", strerror(errno));
-	close(fd);
+	if (used && root_line(cmd))
+		printf("resolv.conf failed\n");
 }
 
 static int same_prefix(const uint8_t *a, const uint8_t *b, int bits)
@@ -970,10 +797,15 @@ static int take_ipv6(const uint8_t *buf, int n, int fresh)
 	/* Routes from router advertisements, but no SLAAC address: the
 	 * modem's address (set below, swapped by the holder when the
 	 * prefix moves) is the only one, so the panel and DNS agree. */
-	write_sys("/proc/sys/net/ipv6/conf/rmnet0/accept_ra", "2");
-	write_sys("/proc/sys/net/ipv6/conf/rmnet0/autoconf", "0");
+	{
+		char cmd[64];
+		snprintf(cmd, sizeof(cmd), "sys %s accept_ra 2", rmnet_name);
+		root_line(cmd);
+		snprintf(cmd, sizeof(cmd), "sys %s autoconf 0", rmnet_name);
+		root_line(cmd);
+	}
 	/* Parent must be up or rmnet_ipa0 counts every packet as tx_dropped. */
-	if (link_up("rmnet_ipa0"))
+	if (link_up(cfg_parent))
 		return -1;
 	if (link_up(rmnet_name))
 		return -1;
@@ -1015,7 +847,7 @@ static void log_stats(int sock, uint32_t node, uint32_t port, uint16_t txn,
 	set_timeout(sock, 3);
 	n = transact(sock, node, port, txn, WDS_PKT_STATS, body, n,
 		     reply, sizeof(reply));
-	out = fopen("/var/log/wds-stats.txt", "w");
+	out = fopen("/run/modem/stats", "w");
 	if (!out)
 		return;
 	{
@@ -1075,12 +907,17 @@ static long link_tx_packets(void)
 	return v;
 }
 
-static void event(const char *msg)
+static void event(const char *ind, const char *hook, const char *msg)
 {
-	FILE *f = fopen("/var/log/wds6-events.txt", "a");
+	FILE *f;
 	FILE *u;
 	char up[32] = "?";
+	int hc = qmi_hook(ind, msg, 0);
 
+	/* The indication hook can stop the named hook. Absent counts as go. */
+	if (hc == -1 || hc == 0)
+		hc = qmi_hook(hook, msg, 0);
+	f = fopen("/run/modem/events", "a");
 	if (!f)
 		return;
 	u = fopen("/proc/uptime", "r");
@@ -1089,7 +926,12 @@ static void event(const char *msg)
 			up[0] = 0;
 		fclose(u);
 	}
-	fprintf(f, "%s %s\n", up, msg);
+	fprintf(f, "%s %s", up, msg);
+	if (hc == -2)
+		fprintf(f, " (hook timeout)");
+	else if (hc >= 0)
+		fprintf(f, " (hook %d)", hc);
+	fprintf(f, "\n");
 	fclose(f);
 }
 
@@ -1153,7 +995,7 @@ static void hold_client(int sock, uint32_t node, uint32_t port, uint16_t txn)
 	}
 	if (pid > 0) {
 		printf("wds client held by pid %d\n", (int)pid);
-		f = fopen("/run/qmi-wds6.pid", "w");
+		f = fopen("/run/modem/pid", "w");
 		if (f) {
 			fprintf(f, "%d\n", (int)pid);
 			fclose(f);
@@ -1173,14 +1015,15 @@ static void hold_client(int sock, uint32_t node, uint32_t port, uint16_t txn)
 		dup2(0, 1);
 		dup2(0, 2);
 	}
-	event("call up");
+	sms_setup(sms_dir);
+	event("wds", "call-up", "call up");
 	for (;; tick++) {
 		int reconf = 0;
 		int st = pkt_status(sock, node, port, txn++, &reconf);
 
 		if (st < 0) {
 			if (++silent >= 6) {
-				event("modem not answering, ending call");
+				event("wds", "call-down", "modem not answering, ending call");
 				break;
 			}
 		} else {
@@ -1188,7 +1031,7 @@ static void hold_client(int sock, uint32_t node, uint32_t port, uint16_t txn)
 		}
 		if (st == 1 || st == 3) {
 			if (++down >= 2) {
-				event(st == 1 ? "network disconnected the call" :
+				event("wds", "call-down", st == 1 ? "network disconnected the call" :
 				      "call suspended, ending it");
 				break;
 			}
@@ -1203,7 +1046,7 @@ static void hold_client(int sock, uint32_t node, uint32_t port, uint16_t txn)
 				     reply, sizeof(reply));
 			if (n > (int)sizeof(struct qmi_hdr) &&
 			    take_ipv6(reply, n, 0) == 1)
-				event("new prefix from the network");
+				event("wds", "ip-changed", "new prefix from the network");
 		}
 		{
 			long tx_ok, rx_ok, ap = link_tx_packets();
@@ -1221,24 +1064,117 @@ static void hold_client(int sock, uint32_t node, uint32_t port, uint16_t txn)
 				if (ap - w_ap >= STALL_MIN && tx_ok == w_tx) {
 					snprintf(msg, sizeof(msg), "stalled: %ld packets "
 						 "sent, none reached the modem", ap - w_ap);
-					event(msg);
+					event("wds", "stalled", msg);
 					break;
 				}
 				if (tx_ok - w_tx >= STALL_MIN && rx_ok == w_rx) {
 					snprintf(msg, sizeof(msg), "stalled: modem sent "
 						 "%ld packets, got nothing back", tx_ok - w_tx);
-					event(msg);
+					event("wds", "stalled", msg);
 					break;
 				}
 				w_ap = -1; /* start the next window */
 			}
 		}
-		sleep(5);
+		sms_poll(5000);
 	}
 	/* Leave nothing that looks connected. */
 	link_del(rmnet_name);
-	unlink("/run/qmi-wds6.pid");
+	unlink("/run/modem/pid");
 	_exit(1);
+}
+
+static int config_word(char **p, char **out)
+{
+	while (**p == ' ' || **p == '\t')
+		(*p)++;
+	if (!**p || **p == '\n' || **p == '#')
+		return 0;
+	*out = *p;
+	while (**p && **p != ' ' && **p != '\t' && **p != '\n' && **p != '#')
+		(*p)++;
+	if (**p) {
+		**p = 0;
+		(*p)++;
+	}
+	return 1;
+}
+
+static int load_config(void)
+{
+	FILE *f;
+	char line[256];
+	int got = 0;
+
+	f = fopen("/etc/modem", "r");
+	if (!f) {
+		fprintf(stderr, "modem: open /etc/modem: %s\n", strerror(errno));
+		return -1;
+	}
+	while (fgets(line, sizeof(line), f)) {
+		char *p = line, *w[16];
+		int n = 0, i;
+
+		if (line[0] == '#' || line[0] == '\n')
+			continue;
+		while (n < 16 && config_word(&p, &w[n]))
+			n++;
+		if (n < 2)
+			continue;
+		if (!strcmp(w[0], "user")) {
+			snprintf(cfg_user, sizeof(cfg_user), "%s", w[1]);
+		} else if (!strcmp(w[0], "apn")) {
+			if (got) {
+				fprintf(stderr, "modem: only the first apn line is started\n");
+				continue;
+			}
+			snprintf(apn, sizeof(apn), "%s", w[1]);
+			for (i = 2; i + 1 < n; i += 2) {
+				if (!strcmp(w[i], "family"))
+					cfg_family = atoi(w[i + 1]);
+				else if (!strcmp(w[i], "iface"))
+					snprintf(rmnet_name, sizeof(rmnet_name), "%s", w[i + 1]);
+				else if (!strcmp(w[i], "mux"))
+					mux_id = atoi(w[i + 1]);
+				else if (!strcmp(w[i], "parent"))
+					snprintf(cfg_parent, sizeof(cfg_parent), "%s", w[i + 1]);
+				else if (!strcmp(w[i], "sub"))
+					cfg_sub = strcmp(w[i + 1], "secondary") ? 1 : 2;
+			}
+			got = 1;
+		}
+	}
+	fclose(f);
+	if (!cfg_user[0] || !got || !rmnet_name[0] || !cfg_parent[0] || mux_id <= 0) {
+		fprintf(stderr, "modem: /etc/modem needs user, and apn with iface, mux, parent\n");
+		return -1;
+	}
+	if (cfg_family != 6) {
+		fprintf(stderr, "modem: only family 6 is implemented\n");
+		return -1;
+	}
+	return 0;
+}
+
+static int become_user(void)
+{
+	struct passwd *pw;
+
+	pw = getpwnam(cfg_user);
+	if (!pw || pw->pw_uid == 0)
+		return -1;
+	snprintf(sms_dir, sizeof(sms_dir), "%s/.local/share/sms", pw->pw_dir);
+	setenv("HOME", pw->pw_dir, 1);
+	setenv("USER", pw->pw_name, 1);
+	setenv("LOGNAME", pw->pw_name, 1);
+	if (geteuid() == pw->pw_uid)
+		return 0;
+	if (geteuid() != 0 || initgroups(pw->pw_name, pw->pw_gid) ||
+	    setgid(pw->pw_gid) || setuid(pw->pw_uid)) {
+		fprintf(stderr, "modem: cannot become %s\n", cfg_user);
+		return -1;
+	}
+	return 0;
 }
 
 int main(void)
@@ -1257,13 +1193,21 @@ int main(void)
 	struct ep_info ep;
 
 	setvbuf(stdout, NULL, _IOLBF, 0);
+	if (load_config() || become_user())
+		return 1;
+	family = (uint8_t)cfg_family;
 	if (getenv("QMI_AGG"))
 		agg = (uint32_t)strtoul(getenv("QMI_AGG"), NULL, 0);
-	printf("ipv6-only apn %s mux %u\n", apn, MUX_ID);
-	if (!read_u32_file("/sys/class/net/rmnet_ipa0/device/modem/rx_endpoint_id", &rx))
-		printf("rx endpoint %u\n", rx);
-	if (!read_u32_file("/sys/class/net/rmnet_ipa0/device/modem/tx_endpoint_id", &tx))
-		printf("tx endpoint %u\n", tx);
+	printf("ipv6-only apn %s mux %u\n", apn, mux_id);
+	{
+		char ep[96];
+		snprintf(ep, sizeof(ep), "/sys/class/net/%s/device/modem/rx_endpoint_id", cfg_parent);
+		if (!read_u32_file(ep, &rx))
+			printf("rx endpoint %u\n", rx);
+		snprintf(ep, sizeof(ep), "/sys/class/net/%s/device/modem/tx_endpoint_id", cfg_parent);
+		if (!read_u32_file(ep, &tx))
+			printf("tx endpoint %u\n", tx);
+	}
 	candidates[nc++] = 1;
 	if (tx != 1)
 		candidates[nc++] = tx;
@@ -1355,16 +1299,16 @@ int main(void)
 		}
 		n = 0;
 		n += put_tlv(body + n, 0x10, &ep, sizeof(ep));
-		n += put_u8(body + n, 0x11, MUX_ID);
+		n += put_u8(body + n, 0x11, mux_id);
 		snprintf(label, sizeof(label),
-			 "bind-mux embedded iface %u mux %u", iface, MUX_ID);
+			 "bind-mux embedded iface %u mux %u", iface, mux_id);
 		rc = call(sock, wds_node, wds_port, &txn, WDS_BIND_MUX,
 			  body, n, reply, sizeof(reply), 8, label);
 		if (rc == 17) {
 			n += put_u32(body + n, 0x13, 1);
 			snprintf(label, sizeof(label),
 				 "bind-mux embedded iface %u mux %u tethered",
-				 iface, MUX_ID);
+				 iface, mux_id);
 			rc = call(sock, wds_node, wds_port, &txn, WDS_BIND_MUX,
 				  body, n, reply, sizeof(reply), 8, label);
 		}
@@ -1378,16 +1322,17 @@ int main(void)
 	 * msm8953 QRTR setups that carry data (vintage_net_qmi on FP3+) do
 	 * this before Start Network; best effort, older firmware lacks it.
 	 */
-	n = put_u32(body, 0x01, 1);
+	n = put_u32(body, 0x01, cfg_sub);
 	call(sock, wds_node, wds_port, &txn, WDS_BIND_SUB, body, n,
-	     reply, sizeof(reply), 8, "bind-subscription primary");
+	     reply, sizeof(reply), 8, cfg_sub == 2 ?
+	     "bind-subscription secondary" : "bind-subscription primary");
 
 	n = put_u8(body, 0x01, family);
 	call(sock, wds_node, wds_port, &txn, WDS_FAMILY, body, n,
 	     reply, sizeof(reply), 8, "set-ip-family ipv6");
 
 	n = 0;
-	n += put_tlv(body + n, 0x14, apn, (int)sizeof(apn));
+	n += put_tlv(body + n, 0x14, apn, (int)strlen(apn) + 1);
 	n += put_u8(body + n, 0x19, family);
 	if (best)
 		n += put_u8(body + n, 0x31, best);

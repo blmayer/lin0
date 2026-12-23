@@ -5,7 +5,7 @@
 #                      and redial whenever the call drops
 #   ipa-session stop   end the supervisor and the call
 #
-# The call is held by the qmi-wds6 holder (/run/qmi-wds6.pid). The
+# The call is held by the modem holder (/run/modem/pid). The
 # holder exits when the network drops the call or the modem stops
 # answering, and swaps the rmnet0 address itself when the network hands
 # out a new prefix inside the call. This script dials again after the
@@ -15,10 +15,13 @@
 # moving) twice in a row, the modem is restarted before the next dial.
 # There is no RTC, so it also sets the clock over NTP once the call is
 # up (until then TLS sees every certificate as expired) and every hour.
-# Log: /var/log/ipa-session.log; call events: /var/log/wds6-events.txt.
+# Log: /var/log/ipa-session.log; call events: /run/modem/events.
+# /etc/modem names the user, the APN and the SIM. Hooks are
+# $HOME/.config/qmi/hooks/<event>.
 
 PIDFILE=/run/ipa-session.pid
-HOLDER=/run/qmi-wds6.pid
+HOLDER=/run/modem/pid
+ADDR=/run/modem-addr.pid
 
 log() {
 	echo "$*"
@@ -32,7 +35,8 @@ alive() {
 if [ "$1" = stop ]; then
 	alive $PIDFILE && kill "$(cat $PIDFILE)"
 	alive $HOLDER && kill "$(cat $HOLDER)"
-	rm -f $PIDFILE $HOLDER /run/modem.status
+	alive $ADDR && kill "$(cat $ADDR)"
+	rm -f $PIDFILE $HOLDER $ADDR /run/modem.status /run/modem-addr.sock
 	exit 0
 fi
 if alive $PIDFILE; then
@@ -41,10 +45,14 @@ if alive $PIDFILE; then
 fi
 
 # A fresh root image ships the C tools as sources in /src.
-for t in qmi-online qmi-wds6 ifaddr sntp qmi-sms; do
+for t in qmi-online ifaddr sntp qmi-sms modem-addr; do
 	[ -x /bin/$t ] || [ ! -r /src/$t.c ] ||
 		tcc -B/lib/tcc -I/include -O2 -o /bin/$t /src/$t.c
 done
+if [ ! -x /bin/modem ] && [ -r /src/qmi-wds6.c ] && [ -r /src/qmi-sms.c ]; then
+	tcc -B/lib/tcc -I/include -I/src -DMODEM_EMBED -O2 -o /bin/modem \
+		/src/qmi-wds6.c /src/qmi-sms.c
+fi
 
 modem_rproc() {
 	for d in /sys/class/remoteproc/remoteproc*; do
@@ -81,11 +89,26 @@ modem_up() {
 	return 1
 }
 
+modem_user() {
+	sed -n 's/^user[ 	]*//p' /etc/modem | head -n 1
+}
+
+addr_up() {
+	alive $ADDR && return 0
+	modem-addr >>/var/log/modem-addr.log 2>&1 &
+	echo $! > "$ADDR"
+	sleep 1
+}
+
 dial() {
+	u=$(modem_user)
 	modem_up || { log "no WDS service"; return 1; }
 	echo "0 2147483647" > /proc/sys/net/ipv4/ping_group_range
 	qmi-online >/dev/null 2>&1
-	QMI_AGG=5 qmi-wds6 > /var/log/wds6.txt 2>&1
+	addr_up
+	mkdir -p /run/modem
+	[ -n "$u" ] && chown "$u" /run/modem
+	QMI_AGG=5 modem > /var/log/wds6.txt 2>&1
 	alive $HOLDER || { log "call failed: $(grep start-network /var/log/wds6.txt | tail -1)"; return 1; }
 	log "call up: $(sed -n 's/^addr //p' /var/log/wds6.txt | tail -1)"
 	return 0
@@ -137,7 +160,7 @@ grep -E "start-network|address:" /var/log/wds6.txt
 		# ("stalled" in the events log). A redial alone did not
 		# bring such a call back, a modem restart did; so after two
 		# stalls in a row, restart the modem before dialing.
-		if tail -n 1 /var/log/wds6-events.txt 2>/dev/null | grep -q stalled; then
+		if tail -n 1 /run/modem/events 2>/dev/null | grep -q stalled; then
 			stalls=$((stalls + 1))
 		else
 			stalls=0

@@ -967,7 +967,9 @@ lin0-sanders-cache.img: $(SANDERS_IMAGE) $(SANDERS_DTB) $(SANDERS_MODULES)/modul
 endif
 
 SANDERS_SRCS := pkg/sanders/qmi-online.c pkg/sanders/qmi-wds6.c pkg/sanders/ifaddr.c \
-	pkg/sanders/sntp.c pkg/sanders/portfwd.c pkg/sanders/qmi-sms.c
+	pkg/sanders/sntp.c pkg/sanders/portfwd.c pkg/sanders/qmi-sms.c \
+	pkg/sanders/qmi-sms.h pkg/sanders/qmi-hook.h pkg/sanders/modem-addr.c \
+	pkg/sanders/modem.example
 
 lin0-sanders-root.img: $(SANDERS_ROOT_TAR) pkg/sanders/init \
 		pkg/sanders/panel-status pkg/sanders/modem-start \
@@ -986,6 +988,7 @@ lin0-sanders-root.img: $(SANDERS_ROOT_TAR) pkg/sanders/init \
 	install -m 0755 pkg/sanders/ipa-session $$stage/bin/ipa-session; \
 	mkdir -p $$stage/src; \
 	for c in $(SANDERS_SRCS); do install -m 0644 $$c $$stage/src/; done; \
+	install -m 0644 pkg/sanders/modem.example $$stage/etc/modem.example; \
 	rm -rf $$stage/tmp; \
 	mkdir -p $$stage/tmp $$stage/proc $$stage/sys $$stage/dev $$stage/run $$stage/var/log; \
 	chmod 1777 $$stage/tmp; \

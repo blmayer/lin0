@@ -29,6 +29,7 @@
  * Storage 0 is the SIM, 1 the modem (NV). Mode 1 is GSM/WCDMA (LTE too).
  * PDUs carry the SMSC address first, as in AT+CMGR PDU mode.
  */
+#define _GNU_SOURCE
 #include <errno.h>
 #include <linux/qrtr.h>
 #include <stdint.h>
@@ -38,8 +39,11 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/time.h>
+#include <poll.h>
 #include <time.h>
 #include <unistd.h>
+#include "qmi-hook.h"
+#include "qmi-sms.h"
 
 #define QMI_REQUEST  0
 #define QMI_RESPONSE 2
@@ -663,6 +667,65 @@ static int cmd_list(int sock)
 	return 0;
 }
 
+/* The network resends an MT message it got no RP-ACK for. The service
+ * centre timestamp stays, so the same sender, time, part and text is
+ * the same message, not a second one. Store-and-notify is supposed to
+ * make the modem ACK; a copy still shows up about a minute later. */
+static void seen_key(const struct sms *m, char *out, int cap)
+{
+	int n, i;
+
+	n = snprintf(out, (size_t)cap, "%s\t%s\t%d/%d\t%d\t",
+		     m->from, m->date, m->part, m->parts, m->ref);
+	if (n < 0 || n >= cap)
+		return;
+	for (i = 0; m->text[i] && n < cap - 1; i++) {
+		char c = m->text[i];
+		if (c == '\n' || c == '\r' || c == '\t')
+			c = ' ';
+		out[n++] = c;
+	}
+	out[n] = 0;
+}
+
+static int seen_before(const char *dir, const struct sms *m)
+{
+	char path[512], key[2300], line[2300];
+	FILE *f;
+
+	seen_key(m, key, (int)sizeof(key));
+	snprintf(path, sizeof(path), "%s/.seen", dir);
+	f = fopen(path, "r");
+	if (!f)
+		return 0;
+	while (fgets(line, sizeof(line), f)) {
+		size_t n = strlen(line);
+		if (n && line[n - 1] == '\n')
+			line[--n] = 0;
+		if (!strcmp(line, key)) {
+			fclose(f);
+			return 1;
+		}
+	}
+	fclose(f);
+	return 0;
+}
+
+static void seen_add(const char *dir, const struct sms *m)
+{
+	char path[512], key[2300];
+	FILE *f;
+
+	seen_key(m, key, (int)sizeof(key));
+	snprintf(path, sizeof(path), "%s/.seen", dir);
+	mkdir(dir, 0700);
+	f = fopen(path, "a");
+	if (!f)
+		return;
+	fprintf(f, "%s\n", key);
+	fclose(f);
+}
+
 /* Write one message to DIR/new/NAME through a temporary file, so a
  * reader never sees half a message. Returns 0 when saved. */
 static int save_one(const char *dir, const char *name, const struct sms *m)
@@ -693,6 +756,41 @@ static int save_one(const char *dir, const char *name, const struct sms *m)
 	return 0;
 }
 
+static int sms_new; /* a message was saved; the sms hook should run */
+
+/* 0 saved or already saved, -1 could not write it. */
+static int keep(const char *dir, const char *name, const struct sms *m)
+{
+	if (seen_before(dir, m)) {
+		printf("duplicate from %s at %s\n", m->from, m->date);
+		fflush(stdout);
+		return 0;
+	}
+	if (save_one(dir, name, m))
+		return -1;
+	seen_add(dir, m);
+	sms_new = 1;
+	return 0;
+}
+
+/* The sms hook can run for minutes (it answers the text). Start it and
+ * return; the watcher has to stay on the socket to save the next part. */
+static void fire_sms(const char *dir)
+{
+	int hc;
+
+	if (!sms_new)
+		return;
+	sms_new = 0;
+	qmi_reap();
+	hc = qmi_hook("wms", dir, 0);
+	if (hc != -1 && hc != 0)
+		return;
+	if (qmi_hook("sms", dir, 1) == 0)
+		printf("hook sms\n");
+	fflush(stdout);
+}
+
 /* Save each received message as DIR/new/<time>-<storage>-<index>, then
  * delete it from the modem. Parts of long messages are saved as they
  * come; the "Part:" header says which one it is. */
@@ -716,7 +814,7 @@ static int cmd_fetch(int sock, const char *dir)
 		if (rc == 1) {
 			snprintf(name, sizeof(name), "%ld-%u-%u", (long)time(NULL),
 				 e[i].storage, e[i].index);
-			if (save_one(dir, name, &m))
+			if (keep(dir, name, &m))
 				return 1;
 		}
 		/* Only delete what was saved, or what is not a message at all. */
@@ -779,46 +877,77 @@ static void handle_routed(int sock, const char *dir)
 
 		if (decode(r.pdu, r.len, &m) == 1) {
 			snprintf(name, sizeof(name), "%ld-t%u", (long)time(NULL), seq++);
-			save_one(dir, name, &m);
+			keep(dir, name, &m);
 		}
 		if (r.need_ack)
 			send_ack(sock, r.tx);
 	}
 }
 
-/* Register for new-message indications, fetch what is already stored,
- * then sleep until the modem announces a message. Every 15 minutes it
- * fetches anyway; if the modem stops answering it exits, so the
- * supervisor (ipa-session) can start it again once WMS is back. */
-static int cmd_watch(int sock, const char *dir)
+static int sms_sock = -1;
+static char sms_dir_keep[512];
+
+static int sms_arm(int sock, const char *dir)
 {
-	uint8_t body[8], buf[2048];
+	uint8_t body[8], buf[256];
 	int n;
 
+	snprintf(sms_dir_keep, sizeof(sms_dir_keep), "%s", dir);
+	sms_sock = sock;
 	n = put_u8(body, 0x10, 1);
 	n = transact(sock, WMS_EVENT, body, n, buf, sizeof(buf));
 	if (check("set event report", buf, n))
 		return 1;
 	if (cmd_fetch(sock, dir) || modem_silent)
 		return 1;
-	printf("watching, saving to %s/new\n", dir);
-	fflush(stdout);
+	fire_sms(dir);
+	return 0;
+}
 
-	for (;;) {
-		struct sockaddr_qrtr from;
-		socklen_t fl = sizeof(from);
-		struct qmi_hdr rh;
+int sms_setup(const char *dir)
+{
+	int sock = socket(AF_QIPCRTR, SOCK_DGRAM, 0);
 
-		set_timeout(sock, 900);
-		n = recvfrom(sock, buf, sizeof(buf), 0, (void *)&from, &fl);
-		set_timeout(sock, 5);
-		if (n < 0) {
-			if (errno != EAGAIN && errno != EWOULDBLOCK) {
-				perror("qmi-sms: recv");
-				return 1;
-			}
-			ind_stored = 1; /* 15 minutes quiet: look anyway */
-		} else if (from.sq_port == QRTR_PORT_CTRL) {
+	if (sock < 0)
+		return 1;
+	if (lookup(sock, WMS_SERVICE, &wms_node, &wms_port)) {
+		close(sock);
+		return 1;
+	}
+	set_timeout(sock, 5);
+	return sms_arm(sock, dir);
+}
+
+/* Wait up to timeout_ms for one indication and handle it. -1 waits
+ * until the modem sends something. Returns 1 when the modem is gone. */
+int sms_poll(int timeout_ms)
+{
+	struct pollfd pfd;
+	struct sockaddr_qrtr from;
+	socklen_t fl = sizeof(from);
+	struct qmi_hdr rh;
+	uint8_t buf[2048];
+	int n;
+
+	qmi_reap();
+	if (sms_sock < 0) {
+		if (timeout_ms > 0)
+			poll(NULL, 0, timeout_ms);
+		return 0;
+	}
+	if (!ind_stored && !nrouted) {
+		pfd.fd = sms_sock;
+		pfd.events = POLLIN;
+		n = poll(&pfd, 1, timeout_ms);
+		if (n == 0 || (n < 0 && errno == EINTR))
+			return 0;
+		if (n < 0)
+			return 1;
+		set_timeout(sms_sock, 5);
+		n = (int)recvfrom(sms_sock, buf, sizeof(buf), 0, (void *)&from, &fl);
+		if (n < 0)
+			return errno == EAGAIN || errno == EWOULDBLOCK ? 0 : 1;
+		if (from.sq_port == QRTR_PORT_CTRL) {
 			struct qrtr_ctrl_pkt pkt;
 			if (n >= (int)sizeof(pkt)) {
 				memcpy(&pkt, buf, sizeof(pkt));
@@ -827,7 +956,9 @@ static int cmd_watch(int sock, const char *dir)
 				    (ld32(&pkt.cmd) == QRTR_TYPE_BYE &&
 				     ld32(&pkt.client.node) == wms_node)) {
 					fprintf(stderr, "qmi-sms: WMS went away\n");
-					return 1;
+					close(sms_sock);
+					sms_sock = -1;
+					return timeout_ms < 0 ? 1 : 0;
 				}
 			}
 		} else if (from.sq_node == wms_node && from.sq_port == wms_port &&
@@ -836,18 +967,31 @@ static int cmd_watch(int sock, const char *dir)
 			if (rh.type == QMI_INDICATION && rh.msg == WMS_EVENT)
 				note_indication(buf, n);
 		}
-		handle_routed(sock, dir);
-		if (ind_stored) {
-			ind_stored = 0;
-			modem_silent = 0;
-			if (cmd_fetch(sock, dir))
-				return 1;
-			if (modem_silent) {
-				fprintf(stderr, "qmi-sms: modem stopped answering\n");
-				return 1;
-			}
+	}
+	handle_routed(sms_sock, sms_dir_keep);
+	if (ind_stored) {
+		ind_stored = 0;
+		modem_silent = 0;
+		if (cmd_fetch(sms_sock, sms_dir_keep) || modem_silent) {
+			fprintf(stderr, "qmi-sms: modem stopped answering\n");
+			close(sms_sock);
+			sms_sock = -1;
+			return timeout_ms < 0 ? 1 : 0;
 		}
 	}
+	fire_sms(sms_dir_keep);
+	return 0;
+}
+
+static int cmd_watch(int sock, const char *dir)
+{
+	if (sms_arm(sock, dir))
+		return 1;
+	printf("watching, saving to %s/new\n", dir);
+	fflush(stdout);
+	for (;;)
+		if (sms_poll(-1))
+			return 1;
 }
 
 /* ---- sending ----------------------------------------------------- */
@@ -1095,10 +1239,67 @@ static int cmd_number(int sock)
 	return 0;
 }
 
+static int selftest(void)
+{
+	static const char dir[] = "/tmp/sms-seen-test";
+	struct sms m;
+	char path[512];
+	const char *names[] = { "a", "b", "c", "d" };
+	int i;
+
+	for (i = 0; i < 4; i++) {
+		snprintf(path, sizeof(path), "%s/new/%s", dir, names[i]);
+		unlink(path);
+	}
+	snprintf(path, sizeof(path), "%s/.seen", dir);
+	unlink(path);
+	snprintf(path, sizeof(path), "%s/new", dir);
+	rmdir(path);
+	rmdir(dir);
+	if (mkdir(dir, 0700)) {
+		perror(dir);
+		return 1;
+	}
+	memset(&m, 0, sizeof(m));
+	snprintf(m.from, sizeof(m.from), "+5511999");
+	snprintf(m.date, sizeof(m.date), "2026-12-22 12:09:28 -0300");
+	snprintf(m.text, sizeof(m.text), "Hi\nthere");
+	if (keep(dir, "a", &m))
+		return 1;
+	snprintf(path, sizeof(path), "%s/new/a", dir);
+	if (access(path, F_OK))
+		return 1;
+	if (keep(dir, "b", &m))
+		return 1;
+	snprintf(path, sizeof(path), "%s/new/b", dir);
+	if (!access(path, F_OK))
+		return 1;
+	snprintf(m.text, sizeof(m.text), "other");
+	if (keep(dir, "c", &m))
+		return 1;
+	snprintf(path, sizeof(path), "%s/new/c", dir);
+	if (access(path, F_OK))
+		return 1;
+	snprintf(m.text, sizeof(m.text), "Hi\nthere");
+	m.part = 2;
+	m.parts = 3;
+	m.ref = 9;
+	if (keep(dir, "d", &m))
+		return 1;
+	snprintf(path, sizeof(path), "%s/new/d", dir);
+	if (access(path, F_OK))
+		return 1;
+	printf("seen ok\n");
+	return 0;
+}
+
+#ifndef MODEM_EMBED
 int main(int argc, char **argv)
 {
 	int sock, rc;
 
+	if (argc >= 2 && !strcmp(argv[1], "selftest"))
+		return selftest();
 	if (argc < 2) {
 		fprintf(stderr, "usage: qmi-sms list | fetch DIR | watch [DIR]"
 				" | send NUMBER TEXT | routes | store | number\n");
@@ -1144,3 +1345,4 @@ int main(int argc, char **argv)
 	close(sock);
 	return rc;
 }
+#endif

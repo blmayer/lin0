@@ -1,0 +1,6 @@
+# Copy to /etc/modem and fill in. One apn line is started.
+# A second apn line is a second data call (own mux and iface); this
+# version prints that it ignored it.
+# user NAME
+# aid 32-hex-digits
+# apn NAME family 6 iface rmnet0 mux 1 sub primary parent rmnet_ipa0

@@ -11,10 +11,9 @@
  *   ifaddr -w 60 rmnet0 6
  *
  * waits until an address of that family is added to or removed from
- * the interface (rtnetlink event, no polling), or until 60 s pass,
- * then prints the address as above. update-dns.sh uses it to update
- * DNS right after a redial. Events that come in a burst (old address
- * gone, new one added) are let settle for 2 s first.
+ * the interface (rtnetlink, not a poll), or until 60 s pass, then
+ * prints the address as above. Events that come in a burst (old
+ * address gone, new one added) are let settle for 2 s first.
  */
 #include <arpa/inet.h>
 #include <ifaddrs.h>

@@ -33,10 +33,41 @@ struct qmi_hdr {
 	uint16_t len;
 } __attribute__((packed));
 
-static const uint8_t usim_aid[16] = {
-	0xa0, 0x00, 0x00, 0x00, 0x87, 0x10, 0x02, 0xff,
-	0xff, 0xf0, 0x01, 0x89, 0x00, 0x00, 0x01, 0xff
-};
+static uint8_t usim_aid[16];
+static int have_aid;
+
+static int load_aid(void)
+{
+	FILE *f;
+	char line[128], hex[64];
+	int i;
+
+	f = fopen("/etc/modem", "r");
+	if (!f) {
+		fprintf(stderr, "qmi-online: open /etc/modem: %s\n", strerror(errno));
+		return -1;
+	}
+	hex[0] = 0;
+	while (fgets(line, sizeof(line), f)) {
+		if (strncmp(line, "aid ", 4) && strncmp(line, "aid\t", 4))
+			continue;
+		if (sscanf(line + 4, "%63s", hex) == 1)
+			break;
+	}
+	fclose(f);
+	if (strlen(hex) != 32) {
+		fprintf(stderr, "qmi-online: /etc/modem needs aid as 32 hex digits\n");
+		return -1;
+	}
+	for (i = 0; i < 16; i++) {
+		unsigned v;
+		if (sscanf(hex + i * 2, "%2x", &v) != 1)
+			return -1;
+		usim_aid[i] = (uint8_t)v;
+	}
+	have_aid = 1;
+	return 0;
+}
 
 static uint32_t ld32(const void *p)
 {
@@ -639,6 +670,10 @@ int main(int argc, char **argv)
 		read_back(sock, &dms_node, &dms_port, &txn);
 		close(sock);
 		return rc == 0 ? 0 : 1;
+	}
+	if (!have_aid && load_aid()) {
+		close(sock);
+		return 1;
 	}
 	if (once) {
 		uint8_t reply[1024];
