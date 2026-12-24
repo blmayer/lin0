@@ -73,12 +73,48 @@ SANDERS_CROSS     ?= aarch64-linux-gnu-
 SANDERS_DTB_NAME  := msm8953-motorola-sanders.dtb
 SANDERS_RELEASE   ?= 7.3.0
 # Modules init and modem-start load; everything else is built in.
-SANDERS_KOS := drivers/remoteproc/qcom_wcnss_pil.ko \
+# Audio is the sanders QDSP6 card (snd-soc-apq8016-sbc) plus the WCD
+# codecs, the ADSP loader, and the Q6 DAIs that card links to.
+SANDERS_KOS := drivers/remoteproc/qcom_pil_info.ko \
+	drivers/remoteproc/qcom_common.ko \
+	drivers/remoteproc/qcom_q6v5.ko \
+	drivers/remoteproc/qcom_wcnss_pil.ko \
 	drivers/remoteproc/qcom_q6v5_mss.ko \
+	drivers/remoteproc/qcom_q6v5_pas.ko \
 	drivers/net/wireless/ath/wcn36xx/wcn36xx.ko \
 	drivers/soc/qcom/rmtfs_mem.ko \
+	drivers/soc/qcom/qcom_pdr_msg.ko \
+	drivers/soc/qcom/pdr_interface.ko \
+	drivers/soc/qcom/apr.ko \
 	drivers/net/ethernet/qualcomm/rmnet/rmnet.ko \
-	drivers/net/ipa2-lite/ipa2-lite.ko
+	drivers/net/ipa2-lite/ipa2-lite.ko \
+	sound/soc/qcom/qdsp6/snd-q6dsp-common.ko \
+	sound/soc/qcom/qdsp6/q6core.ko \
+	sound/soc/qcom/qdsp6/q6afe.ko \
+	sound/soc/qcom/qdsp6/q6afe-dai.ko \
+	sound/soc/qcom/qdsp6/q6afe-clocks.ko \
+	sound/soc/qcom/qdsp6/q6adm.ko \
+	sound/soc/qcom/qdsp6/q6routing.ko \
+	sound/soc/qcom/qdsp6/q6asm.ko \
+	sound/soc/qcom/qdsp6/q6asm-dai.ko \
+	sound/soc/qcom/qdsp6/snd-q6apm.ko \
+	sound/soc/qcom/qdsp6/q6apm-dai.ko \
+	sound/soc/qcom/qdsp6/q6apm-lpass-dais.ko \
+	sound/soc/qcom/qdsp6/q6prm.ko \
+	sound/soc/qcom/qdsp6/q6prm-clocks.ko \
+	sound/soc/qcom/qdsp6/q6voice-common.ko \
+	sound/soc/qcom/qdsp6/q6mvm.ko \
+	sound/soc/qcom/qdsp6/q6cvs.ko \
+	sound/soc/qcom/qdsp6/q6cvp.ko \
+	sound/soc/qcom/qdsp6/q6voice.ko \
+	sound/soc/qcom/qdsp6/q6voice-dai.ko \
+	sound/soc/codecs/snd-soc-msm8916-analog.ko \
+	sound/soc/codecs/snd-soc-msm8916-digital.ko \
+	sound/soc/qcom/snd-soc-lpass-cpu.ko \
+	sound/soc/qcom/snd-soc-lpass-platform.ko \
+	sound/soc/qcom/snd-soc-lpass-apq8016.ko \
+	sound/soc/qcom/snd-soc-qcom-common.ko \
+	sound/soc/qcom/snd-soc-apq8016-sbc.ko
 SANDERS_PATCHES   := $(sort $(wildcard patches/linux-sanders-*.patch))
 SANDERS_ROOT_TAR  := $(firstword $(wildcard www/rootfs-arm64.tar.gz) $(wildcard rootfs-arm64.tar.gz))
 SANDERS_CMDLINE   := console=tty0 console=ttyMSM0,115200n8 earlycon ignore_loglevel printk.time=1 printk.devkmsg=on panic=0 msm.modeset=0 clk_ignore_unused fbcon=font:TER16x32 root=/dev/mmcblk0p54 rootwait rw rootfstype=ext4 init=/bin/init
@@ -868,7 +904,10 @@ build/sanders/.kernel: configs/sanders-linux.config build/sanders/.patched
 		"$(SANDERS_LINUX_SRC)/.config" $(CURDIR)/configs/sanders-linux.config
 	$(MAKE) -C "$(SANDERS_LINUX_SRC)" ARCH=arm64 CROSS_COMPILE="$(SANDERS_CROSS)" olddefconfig
 	@for c in CONFIG_QRTR=y CONFIG_QCOM_SYSMON=y CONFIG_QCOM_MDT_LOADER=y \
-		CONFIG_QCOM_IPA2_LITE=m CONFIG_RMNET=m; do \
+		CONFIG_QCOM_IPA2_LITE=m CONFIG_RMNET=m \
+		CONFIG_SND_SOC_APQ8016_SBC=m CONFIG_SND_SOC_QDSP6=m \
+		CONFIG_QCOM_Q6V5_PAS=m CONFIG_SND_SOC_MSM8916_WCD_ANALOG=m \
+		CONFIG_SND_SOC_MSM8916_WCD_DIGITAL=m CONFIG_SND_SOC_QDSP6_Q6VOICE=m; do \
 		grep -qx "$$c" "$(SANDERS_LINUX_SRC)/.config" || { \
 			echo "error: $$c not in the merged kernel config" >&2; exit 1; }; \
 	done

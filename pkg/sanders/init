@@ -96,18 +96,53 @@ if [ ! -e "/lib/modules/$rel/kernel/drivers/remoteproc/qcom_wcnss_pil.ko" ] \
 	cp -R "/boot/modules/$rel" /lib/modules/ \
 		|| echo "sanders init: module copy failed" >/dev/kmsg
 fi
-# This toybox has a modprobe symlink but not the applet. loadmod is a
-# static finit_module helper carried on the cache partition.
-if [ ! -x /bin/loadmod ] && [ -f /boot/loadmod ]; then
-	cp /boot/loadmod /bin/loadmod && chmod 755 /bin/loadmod
-fi
+# This toybox has a modprobe symlink but not the applet; insmod works
+# (modem-start uses it too).
 base=/lib/modules/$rel/kernel
 for ko in \
+	$base/drivers/remoteproc/qcom_pil_info.ko \
+	$base/drivers/remoteproc/qcom_common.ko \
+	$base/drivers/remoteproc/qcom_q6v5.ko \
 	$base/drivers/remoteproc/qcom_wcnss_pil.ko \
-	$base/drivers/net/wireless/ath/wcn36xx/wcn36xx.ko
+	$base/drivers/net/wireless/ath/wcn36xx/wcn36xx.ko \
+	$base/drivers/soc/qcom/qcom_pdr_msg.ko \
+	$base/drivers/soc/qcom/pdr_interface.ko \
+	$base/drivers/soc/qcom/apr.ko \
+	$base/drivers/remoteproc/qcom_q6v5_pas.ko \
+	$base/sound/soc/qcom/qdsp6/snd-q6dsp-common.ko \
+	$base/sound/soc/qcom/qdsp6/q6core.ko \
+	$base/sound/soc/qcom/qdsp6/q6afe.ko \
+	$base/sound/soc/qcom/qdsp6/q6afe-dai.ko \
+	$base/sound/soc/qcom/qdsp6/q6afe-clocks.ko \
+	$base/sound/soc/qcom/qdsp6/q6adm.ko \
+	$base/sound/soc/qcom/qdsp6/q6routing.ko \
+	$base/sound/soc/qcom/qdsp6/q6asm.ko \
+	$base/sound/soc/qcom/qdsp6/q6asm-dai.ko \
+	$base/sound/soc/qcom/qdsp6/snd-q6apm.ko \
+	$base/sound/soc/qcom/qdsp6/q6apm-dai.ko \
+	$base/sound/soc/qcom/qdsp6/q6apm-lpass-dais.ko \
+	$base/sound/soc/qcom/qdsp6/q6prm.ko \
+	$base/sound/soc/qcom/qdsp6/q6prm-clocks.ko \
+	$base/sound/soc/qcom/qdsp6/q6voice-common.ko \
+	$base/sound/soc/qcom/qdsp6/q6mvm.ko \
+	$base/sound/soc/qcom/qdsp6/q6cvs.ko \
+	$base/sound/soc/qcom/qdsp6/q6cvp.ko \
+	$base/sound/soc/qcom/qdsp6/q6voice.ko \
+	$base/sound/soc/qcom/qdsp6/q6voice-dai.ko \
+	$base/sound/soc/codecs/snd-soc-msm8916-analog.ko \
+	$base/sound/soc/codecs/snd-soc-msm8916-digital.ko \
+	$base/sound/soc/qcom/snd-soc-lpass-platform.ko \
+	$base/sound/soc/qcom/snd-soc-lpass-cpu.ko \
+	$base/sound/soc/qcom/snd-soc-lpass-apq8016.ko \
+	$base/sound/soc/qcom/snd-soc-qcom-common.ko \
+	$base/sound/soc/qcom/snd-soc-apq8016-sbc.ko
 do
 	name=${ko##*/}
-	if [ -x /bin/loadmod ] && /bin/loadmod "$ko" 2>>/var/log/modules.log; then
+	# Absent on an older module tree: skip, do not treat it as a failed load.
+	if [ ! -f "$ko" ]; then
+		continue
+	fi
+	if insmod "$ko" 2>>/var/log/modules.log; then
 		echo "sanders init: loaded $name" >/dev/kmsg
 	else
 		echo "sanders init: $name failed" >/dev/kmsg
