@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>lin0 4717e4e</title>
+<meta name="color-scheme" content="light dark">
+<link rel=icon href=data:,>
+<style>pre{width:52ch;margin:2ch auto;white-space:pre-wrap}a{color:#ff00ff}</style>
+<pre>
+<a href=index.html>lin0</a> / <b>commit</b>
+
+<a href=log.html>log</a> | <a href=tree.html>tree</a> | <a href=refs.html>refs</a>
+
+commit 4717e4e
+parent <a href=commit-88834be.html>88834be</a> 
+author Brian Mayer &lt;bleemayer@gmail.com&gt;
+date   2026-12-24T17:00:15-03:00
+
+    sanders: build the QDSP6 sound card as modules
+
+    The card probes before the root disk is mounted when the drivers are
+    built in, so the ADSP firmware load fails. Ship the card, the WCD
+    codecs, and the Q6 DAIs as modules and let init insert them after
+    the root filesystem is up.
+
+<a href=tree-4717e4e.html>tree</a>
+
+<b>diff</b>
+
+diff --git a/Makefile b/Makefile
+index f7db570..286b127 100644
+--- a/Makefile
++++ b/Makefile
+@@ -73,12 +73,48 @@ SANDERS_CROSS     ?= aarch64-linux-gnu-
+ SANDERS_DTB_NAME  := msm8953-motorola-sanders.dtb
+ SANDERS_RELEASE   ?= 7.3.0
+ # Modules init and modem-start load; everything else is built in.
+-SANDERS_KOS := drivers/remoteproc/qcom_wcnss_pil.ko \
++# Audio is the sanders QDSP6 card (snd-soc-apq8016-sbc) plus the WCD
++# codecs, the ADSP loader, and the Q6 DAIs that card links to.
++SANDERS_KOS := drivers/remoteproc/qcom_pil_info.ko \
++	drivers/remoteproc/qcom_common.ko \
++	drivers/remoteproc/qcom_q6v5.ko \
++	drivers/remoteproc/qcom_wcnss_pil.ko \
+ 	drivers/remoteproc/qcom_q6v5_mss.ko \
++	drivers/remoteproc/qcom_q6v5_pas.ko \
+ 	drivers/net/wireless/ath/wcn36xx/wcn36xx.ko \
+ 	drivers/soc/qcom/rmtfs_mem.ko \
++	drivers/soc/qcom/qcom_pdr_msg.ko \
++	drivers/soc/qcom/pdr_interface.ko \
++	drivers/soc/qcom/apr.ko \
+ 	drivers/net/ethernet/qualcomm/rmnet/rmnet.ko \
+-	drivers/net/ipa2-lite/ipa2-lite.ko
++	drivers/net/ipa2-lite/ipa2-lite.ko \
++	sound/soc/qcom/qdsp6/snd-q6dsp-common.ko \
++	sound/soc/qcom/qdsp6/q6core.ko \
++	sound/soc/qcom/qdsp6/q6afe.ko \
++	sound/soc/qcom/qdsp6/q6afe-dai.ko \
++	sound/soc/qcom/qdsp6/q6afe-clocks.ko \
++	sound/soc/qcom/qdsp6/q6adm.ko \
++	sound/soc/qcom/qdsp6/q6routing.ko \
++	sound/soc/qcom/qdsp6/q6asm.ko \
++	sound/soc/qcom/qdsp6/q6asm-dai.ko \
++	sound/soc/qcom/qdsp6/snd-q6apm.ko \
++	sound/soc/qcom/qdsp6/q6apm-dai.ko \
++	sound/soc/qcom/qdsp6/q6apm-lpass-dais.ko \
++	sound/soc/qcom/qdsp6/q6prm.ko \
++	sound/soc/qcom/qdsp6/q6prm-clocks.ko \
++	sound/soc/qcom/qdsp6/q6voice-common.ko \
++	sound/soc/qcom/qdsp6/q6mvm.ko \
++	sound/soc/qcom/qdsp6/q6cvs.ko \
++	sound/soc/qcom/qdsp6/q6cvp.ko \
++	sound/soc/qcom/qdsp6/q6voice.ko \
++	sound/soc/qcom/qdsp6/q6voice-dai.ko \
++	sound/soc/codecs/snd-soc-msm8916-analog.ko \
++	sound/soc/codecs/snd-soc-msm8916-digital.ko \
++	sound/soc/qcom/snd-soc-lpass-cpu.ko \
++	sound/soc/qcom/snd-soc-lpass-platform.ko \
++	sound/soc/qcom/snd-soc-lpass-apq8016.ko \
++	sound/soc/qcom/snd-soc-qcom-common.ko \
++	sound/soc/qcom/snd-soc-apq8016-sbc.ko
+ SANDERS_PATCHES   := $(sort $(wildcard patches/linux-sanders-*.patch))
+ SANDERS_ROOT_TAR  := $(firstword $(wildcard www/rootfs-arm64.tar.gz) $(wildcard rootfs-arm64.tar.gz))
+ SANDERS_CMDLINE   := console=tty0 console=ttyMSM0,115200n8 earlycon ignore_loglevel printk.time=1 printk.devkmsg=on panic=0 msm.modeset=0 clk_ignore_unused fbcon=font:TER16x32 root=/dev/mmcblk0p54 rootwait rw rootfstype=ext4 init=/bin/init
+@@ -868,7 +904,10 @@ build/sanders/.kernel: configs/sanders-linux.config build/sanders/.patched
+ 		"$(SANDERS_LINUX_SRC)/.config" $(CURDIR)/configs/sanders-linux.config
+ 	$(MAKE) -C "$(SANDERS_LINUX_SRC)" ARCH=arm64 CROSS_COMPILE="$(SANDERS_CROSS)" olddefconfig
+ 	@for c in CONFIG_QRTR=y CONFIG_QCOM_SYSMON=y CONFIG_QCOM_MDT_LOADER=y \
+-		CONFIG_QCOM_IPA2_LITE=m CONFIG_RMNET=m; do \
++		CONFIG_QCOM_IPA2_LITE=m CONFIG_RMNET=m \
++		CONFIG_SND_SOC_APQ8016_SBC=m CONFIG_SND_SOC_QDSP6=m \
++		CONFIG_QCOM_Q6V5_PAS=m CONFIG_SND_SOC_MSM8916_WCD_ANALOG=m \
++		CONFIG_SND_SOC_MSM8916_WCD_DIGITAL=m CONFIG_SND_SOC_QDSP6_Q6VOICE=m; do \
+ 		grep -qx "$$c" "$(SANDERS_LINUX_SRC)/.config" || { \
+ 			echo "error: $$c not in the merged kernel config" &gt;&amp;2; exit 1; }; \
+ 	done
+diff --git a/configs/sanders-linux.config b/configs/sanders-linux.config
+index 7431250..d676597 100644
+--- a/configs/sanders-linux.config
++++ b/configs/sanders-linux.config
+@@ -33,50 +33,42 @@ CONFIG_DRM_FBDEV_OVERALLOC=100
+ # Dependencias diretas do DRM_MSM que precisam ser builtin pra nao restringi-lo a modulo (=m):
+ CONFIG_QCOM_OCMEM=y
+ CONFIG_QCOM_LLCC=y
+-# Subsistema de Audio Qualcomm (Hexagon ADSP PAS/PIL + QDSP6 + Codecs WCD PM8916/PM8953)
+-# SOUND/SND (core ALSA) precisam ser explicitos e builtin — sem eles em =y,
+-# CONFIG_SND_SOC=y sozinho e capado de volta pra =m pelo olddefconfig (um
+-# filho tristate nao pode ser "mais forte" que o pai), derrubando toda a
+-# cascata de audio pra modulo mesmo com cada CONFIG_SND_SOC_* individual
+-# pedindo =y no fragment. Confirmado ao vivo 2026-09-03: CONFIG_SND=m
+-# default do defconfig e a causa raiz, nao os symbols de audio em si.
++# Audio for sanders. The card compatible is qcom,msm8953-qdsp6-sndcard
++# (sound/soc/qcom/apq8016_sbc.c, internal bit clock). Codecs are the
++# PM8953 WCD, compatible qcom,pm8916-wcd-analog-codec and
++# qcom,msm8916-wcd-digital-codec. CPU DAIs are QDSP6 on the ADSP
++# (qcom,msm8953-adsp-pil); VoiceMMode1 needs q6voice.
++# ALSA and SND_SOC_QCOM stay built in. A =m parent makes olddefconfig
++# drop every child, and defconfig sets CONFIG_SND=m. The drivers
++# themselves are modules (SANDERS_KOS). Init insmods them.
+ CONFIG_SOUND=y
+ CONFIG_SND=y
+ CONFIG_SND_SOC=y
+-# sound/soc/qcom/Kconfig inteiro (todos os CONFIG_SND_SOC_QDSP6_*, APQ8016_SBC,
+-# etc.) vive dentro de "menuconfig SND_SOC_QCOM" / "if SND_SOC_QCOM". Sem
+-# forcar o menuconfig em si =y, TODO o resto dentro do if fica capado pra =m
+-# pelo olddefconfig mesmo com cada symbol individual pedindo =y — foi o que
+-# aconteceu aqui, confirmado ao vivo 2026-09-03 (SND=y/SND_SOC=y sozinhos nao
+-# bastaram, SND_SOC_QCOM tambem precisa).
+ CONFIG_SND_SOC_QCOM=y
+-CONFIG_QCOM_Q6V5_PAS=y
+-CONFIG_QCOM_APR=y
+-CONFIG_SND_SOC_QDSP6=y
+-CONFIG_SND_SOC_QDSP6_COMMON=y
+-CONFIG_SND_SOC_QDSP6_CORE=y
+-CONFIG_SND_SOC_QDSP6_AFE=y
+-CONFIG_SND_SOC_QDSP6_AFE_DAI=y
+-CONFIG_SND_SOC_QDSP6_AFE_CLOCKS=y
+-CONFIG_SND_SOC_QDSP6_ADM=y
+-CONFIG_SND_SOC_QDSP6_ROUTING=y
+-CONFIG_SND_SOC_QDSP6_ASM=y
+-CONFIG_SND_SOC_QDSP6_ASM_DAI=y
+-# select's introduzidos numa versao mais nova do Kconfig do que a que o
+-# fragment original foi escrito contra — sem forcar =y aqui, ficam =m
+-# (dead, sem modprobe) e capam SND_SOC_QDSP6/APQ8016_SBC de volta pra =m
+-# mesmo com os dois symbols de topo pedindo =y. Confirmado ao vivo
+-# 2026-09-03.
+-CONFIG_SND_SOC_QDSP6_APM=y
+-CONFIG_SND_SOC_QDSP6_APM_DAI=y
+-CONFIG_SND_SOC_QDSP6_APM_LPASS_DAI=y
+-CONFIG_SND_SOC_QDSP6_PRM=y
+-CONFIG_SND_SOC_QDSP6_PRM_LPASS_CLOCKS=y
+-CONFIG_SND_SOC_QCOM_COMMON=y
+-CONFIG_SND_SOC_LPASS_APQ8016=y
+-CONFIG_SND_SOC_MSM8916_WCD_ANALOG=y
+-CONFIG_SND_SOC_MSM8916_WCD_DIGITAL=y
+-CONFIG_SND_SOC_APQ8016_SBC=y
++CONFIG_QCOM_Q6V5_PAS=m
++CONFIG_QCOM_APR=m
++CONFIG_SND_SOC_QDSP6=m
++CONFIG_SND_SOC_QDSP6_COMMON=m
++CONFIG_SND_SOC_QDSP6_CORE=m
++CONFIG_SND_SOC_QDSP6_AFE=m
++CONFIG_SND_SOC_QDSP6_AFE_DAI=m
++CONFIG_SND_SOC_QDSP6_AFE_CLOCKS=m
++CONFIG_SND_SOC_QDSP6_ADM=m
++CONFIG_SND_SOC_QDSP6_ROUTING=m
++CONFIG_SND_SOC_QDSP6_ASM=m
++CONFIG_SND_SOC_QDSP6_ASM_DAI=m
++CONFIG_SND_SOC_QDSP6_APM=m
++CONFIG_SND_SOC_QDSP6_APM_DAI=m
++CONFIG_SND_SOC_QDSP6_APM_LPASS_DAI=m
++CONFIG_SND_SOC_QDSP6_PRM=m
++CONFIG_SND_SOC_QDSP6_PRM_LPASS_CLOCKS=m
++CONFIG_SND_SOC_QDSP6_Q6VOICE=m
++CONFIG_SND_SOC_QDSP6_Q6VOICE_DAI=m
++CONFIG_SND_SOC_QCOM_COMMON=m
++CONFIG_SND_SOC_LPASS_APQ8016=m
++CONFIG_SND_SOC_MSM8916_WCD_ANALOG=m
++CONFIG_SND_SOC_MSM8916_WCD_DIGITAL=m
++CONFIG_SND_SOC_APQ8016_SBC=m
+ CONFIG_DRM_MSM=y
+ CONFIG_DRM_MSM_MDP5=y
+ CONFIG_DRM_MSM_DSI=y
+diff --git a/pkg/sanders/init b/pkg/sanders/init
+index 377fe1c..86db862 100755
+--- a/pkg/sanders/init
++++ b/pkg/sanders/init
+@@ -96,18 +96,53 @@ if [ ! -e "/lib/modules/$rel/kernel/drivers/remoteproc/qcom_wcnss_pil.ko" ] \
+ 	cp -R "/boot/modules/$rel" /lib/modules/ \
+ 		|| echo "sanders init: module copy failed" &gt;/dev/kmsg
+ fi
+-# This toybox has a modprobe symlink but not the applet. loadmod is a
+-# static finit_module helper carried on the cache partition.
+-if [ ! -x /bin/loadmod ] &amp;&amp; [ -f /boot/loadmod ]; then
+-	cp /boot/loadmod /bin/loadmod &amp;&amp; chmod 755 /bin/loadmod
+-fi
++# This toybox has a modprobe symlink but not the applet; insmod works
++# (modem-start uses it too).
+ base=/lib/modules/$rel/kernel
+ for ko in \
++	$base/drivers/remoteproc/qcom_pil_info.ko \
++	$base/drivers/remoteproc/qcom_common.ko \
++	$base/drivers/remoteproc/qcom_q6v5.ko \
+ 	$base/drivers/remoteproc/qcom_wcnss_pil.ko \
+-	$base/drivers/net/wireless/ath/wcn36xx/wcn36xx.ko
++	$base/drivers/net/wireless/ath/wcn36xx/wcn36xx.ko \
++	$base/drivers/soc/qcom/qcom_pdr_msg.ko \
++	$base/drivers/soc/qcom/pdr_interface.ko \
++	$base/drivers/soc/qcom/apr.ko \
++	$base/drivers/remoteproc/qcom_q6v5_pas.ko \
++	$base/sound/soc/qcom/qdsp6/snd-q6dsp-common.ko \
++	$base/sound/soc/qcom/qdsp6/q6core.ko \
++	$base/sound/soc/qcom/qdsp6/q6afe.ko \
++	$base/sound/soc/qcom/qdsp6/q6afe-dai.ko \
++	$base/sound/soc/qcom/qdsp6/q6afe-clocks.ko \
++	$base/sound/soc/qcom/qdsp6/q6adm.ko \
++	$base/sound/soc/qcom/qdsp6/q6routing.ko \
++	$base/sound/soc/qcom/qdsp6/q6asm.ko \
++	$base/sound/soc/qcom/qdsp6/q6asm-dai.ko \
++	$base/sound/soc/qcom/qdsp6/snd-q6apm.ko \
++	$base/sound/soc/qcom/qdsp6/q6apm-dai.ko \
++	$base/sound/soc/qcom/qdsp6/q6apm-lpass-dais.ko \
++	$base/sound/soc/qcom/qdsp6/q6prm.ko \
++	$base/sound/soc/qcom/qdsp6/q6prm-clocks.ko \
++	$base/sound/soc/qcom/qdsp6/q6voice-common.ko \
++	$base/sound/soc/qcom/qdsp6/q6mvm.ko \
++	$base/sound/soc/qcom/qdsp6/q6cvs.ko \
++	$base/sound/soc/qcom/qdsp6/q6cvp.ko \
++	$base/sound/soc/qcom/qdsp6/q6voice.ko \
++	$base/sound/soc/qcom/qdsp6/q6voice-dai.ko \
++	$base/sound/soc/codecs/snd-soc-msm8916-analog.ko \
++	$base/sound/soc/codecs/snd-soc-msm8916-digital.ko \
++	$base/sound/soc/qcom/snd-soc-lpass-platform.ko \
++	$base/sound/soc/qcom/snd-soc-lpass-cpu.ko \
++	$base/sound/soc/qcom/snd-soc-lpass-apq8016.ko \
++	$base/sound/soc/qcom/snd-soc-qcom-common.ko \
++	$base/sound/soc/qcom/snd-soc-apq8016-sbc.ko
+ do
+ 	name=${ko##*/}
+-	if [ -x /bin/loadmod ] &amp;&amp; /bin/loadmod "$ko" 2&gt;&gt;/var/log/modules.log; then
++	# Absent on an older module tree: skip, do not treat it as a failed load.
++	if [ ! -f "$ko" ]; then
++		continue
++	fi
++	if insmod "$ko" 2&gt;&gt;/var/log/modules.log; then
+ 		echo "sanders init: loaded $name" &gt;/dev/kmsg
+ 	else
+ 		echo "sanders init: $name failed" &gt;/dev/kmsg
+</pre>

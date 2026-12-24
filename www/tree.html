@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>lin0 tree 04b97d2</title>
+<title>lin0 tree 4717e4e</title>
 <meta name="color-scheme" content="light dark">
 <link rel=icon href=data:,>
 <style>pre{width:52ch;margin:2ch auto;white-space:pre-wrap}a{color:#ff00ff}</style>
@@ -10,15 +10,15 @@
 
 <a href=log.html>log</a> | <a href=tree.html>tree</a> | <a href=refs.html>refs</a>
 
-commit <a href=commit-04b97d2.html>04b97d2</a>
-sanders: split the modem session from address setup.
+commit <a href=commit-4717e4e.html>4717e4e</a>
+sanders: build the QDSP6 sound card as modules
 
 size    perm    path                                
 ------  ------  ------------------------------------
      6  100644  .dockerignore                       
    390  100644  .gitignore                          
    194  100644  Dockerfile                          
-   44K  100644  Makefile                            
+   46K  100644  Makefile                            
    15K  100644  README.md                           
   160K  100644  configs/hpelitedesk-linux.config    
     7K  100644  configs/hpelitedesk-toybox.config   
@@ -35,7 +35,7 @@ size    perm    path
     7K  100644  configs/rpi3bplus-toybox.config     
     4K  100644  configs/rpizero-linux.config        
     7K  100644  configs/rpizero-toybox.config       
-   15K  100644  configs/sanders-linux.config        
+   14K  100644  configs/sanders-linux.config        
    402  100644  configs/wpa_supplicant.config       
   139K  100644  configs/x86_64-generic-linux.config 
     7K  100644  configs/x86_64-generic-toybox.config
@@ -68,7 +68,7 @@ size    perm    path
     9K  100644  pkg/sanders/README.md               
     1K  100644  pkg/sanders/bamread.c               
     4K  100644  pkg/sanders/ifaddr.c                
-    5K  100755  pkg/sanders/init                    
+    7K  100755  pkg/sanders/init                    
     1K  100644  pkg/sanders/ipa-regdump.sh          
     5K  100755  pkg/sanders/ipa-session             
     1K  100644  pkg/sanders/lineage-capture.sh      
@@ -105,6 +105,7 @@ size    perm    path
     1K  100644  www/commit-012ae9a.html             
    26K  100644  www/commit-02dd78d.html             
     1K  100644  www/commit-0350c10.html             
+   68K  100644  www/commit-04b97d2.html             
     2K  100644  www/commit-0511dd4.html             
     3K  100644  www/commit-056f947.html             
     1K  100644  www/commit-06e2a30.html             
@@ -192,6 +193,7 @@ size    perm    path
    47K  100644  www/commit-a2e7b0e.html             
   205K  100644  www/commit-a38fc29.html             
     7K  100644  www/commit-a4cec87.html             
+   47K  100644  www/commit-a72b0d6.html             
     2M  100644  www/commit-a9a4280.html             
    63K  100644  www/commit-aa97285.html             
     1M  100644  www/commit-aaa965d.html             
@@ -263,6 +265,7 @@ size    perm    path
    985  100644  www/tree-012ae9a.html               
     1K  100644  www/tree-02dd78d.html               
     1K  100644  www/tree-0350c10.html               
+   21K  100644  www/tree-04b97d2.html               
    666  100644  www/tree-0511dd4.html               
    19K  100644  www/tree-056f947.html               
    899  100644  www/tree-06e2a30.html               
@@ -350,6 +353,7 @@ size    perm    path
    20K  100644  www/tree-a2e7b0e.html               
     1K  100644  www/tree-a38fc29.html               
     1K  100644  www/tree-a4cec87.html               
+   20K  100644  www/tree-a72b0d6.html               
    13K  100644  www/tree-a9a4280.html               
     2K  100644  www/tree-aa97285.html               
    18K  100644  www/tree-aaa965d.html               
@@ -407,6 +411,6 @@ size    perm    path
    18K  100644  www/tree-fbb6349.html               
    15K  100644  www/tree-fe76b98.html               
     1K  100644  www/tree-feede66.html               
-   20K  100644  www/tree.html                       
+   21K  100644  www/tree.html                       
    14K  100644  www/wiki.html                       
 </pre>
