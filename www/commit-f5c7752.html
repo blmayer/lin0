@@ -1,0 +1,753 @@
+<!DOCTYPE html>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>lin0 f5c7752</title>
+<meta name="color-scheme" content="light dark">
+<link rel=icon href=data:,>
+<style>pre{width:52ch;margin:2ch auto;white-space:pre-wrap}a{color:#ff00ff}</style>
+<pre>
+<a href=index.html>lin0</a> / <b>commit</b>
+
+<a href=log.html>log</a> | <a href=tree.html>tree</a> | <a href=refs.html>refs</a>
+
+commit f5c7752
+parent <a href=commit-15897d4.html>15897d4</a> 
+author Brian Mayer &lt;bleemayer@gmail.com&gt;
+date   2026-12-24T17:00:26-03:00
+
+    sanders: set the clock before the user session
+
+    /bin/modem stays root until the address is up, runs the before-user
+    command from /etc/modem, then becomes the configured user. call-up
+    can then publish DNS without seeing a 1970 certificate. The panel
+    tails /var/log/panel.log, and each program writes its line there
+    with [name] at the start.
+
+<a href=tree-f5c7752.html>tree</a>
+
+<b>diff</b>
+
+diff --git a/pkg/sanders/README.md b/pkg/sanders/README.md
+index 27d0874..37c860a 100644
+--- a/pkg/sanders/README.md
++++ b/pkg/sanders/README.md
+@@ -38,9 +38,11 @@ battery (`/sys/class/power_supply/qcom-battery`) and charger
+   `10.42.0.2/24`), Dropbear, and the Wi-Fi modules, and starts
+   `ipa-session` 20 s after boot (touch `/etc/no-mobile-data` to keep the
+   modem off). The foreground process is `panel-status`. Do not kill it.
+-- `panel-status` redraws `/dev/tty0` every 5 seconds: kernel, battery,
+-  temperatures, Wi-Fi, modem, network, APN, signal, IPv6, rate, USB.
+-  The network lines come from `/run/modem.status`.
++- `panel-status` redraws `/dev/tty0` every 5 seconds. Short facts
++  (battery, uptime, temperatures, Wi-Fi, cpu, memory) share lines.
++  Under that, ten lines of `lebenswelt` processes, then the last
++  lines of `/var/log/panel.log`. Each program appends there as it
++  goes, with `[name]` at the start of the line. The network lines come from `/run/modem.status`.
+ - `modem-start` mounts fsg and persist, loads `rmtfs_mem`, `rmnet`,
+   `ipa2-lite` and `qcom_q6v5_mss`, starts `tqftpserv` and `rmtfs`, then
+   starts remoteproc `4080000`.
+@@ -65,8 +67,10 @@ AID for this phone are not in this tree.
+ modem online. `qmi-online panel` only reads: carrier, radio,
+ registration and LTE signal. `modem-addr` is root. It listens on
+ `/run/modem-addr.sock` and installs or removes the `rmnet` interface,
+-the address, the route and `/etc/resolv.conf`. `modem` drops to the
+-configured user, opens the WDS and WMS sockets, and asks `modem-addr`
++the address, the route and `/etc/resolv.conf`. `/bin/modem` is root. After the address is on
++the interface it runs the `before-user` command from `/etc/modem`
++(this phone: `/bin/sntp`), then becomes the configured user. It opens
++the WDS and WMS sockets and asks `modem-addr`
+ when the address changes. A forked holder keeps the call
+ (`/run/modem/pid`). Every 5 s it asks the modem for the call state and
+ also waits on the text socket; it ends the call when the network has
+@@ -78,8 +82,8 @@ packets never reached the modem, or the modem sent 10 or more and got
+ nothing back (an idle link moves none of them). After two stalls in a
+ row `ipa-session` restarts the modem before dialing. Every 60 s, or
+ when the modem flags reconfiguration, it re-reads the address and
+-swaps it if the prefix changed (the modem makes up a new interface ID
+-on every query, so that part is ignored). The kernel takes routes from
++swaps it if the address changed, including a new address in the same
++prefix. The kernel takes routes from
+ router advertisements (`accept_ra=2`) but makes no SLAAC address
+ (`autoconf=0`). Each event is a line in `/run/modem/events`. The
+ holder runs `$HOME/.config/qmi/hooks/&lt;name&gt;` as the configured user.
+@@ -105,7 +109,9 @@ call it.
+ There is no RTC: the phone boots at 1970, and every TLS certificate
+ looks expired until the clock is set. `ipa-session` runs `sntp`
+ (`sntp.c`, one SNTP query, IPv6 or IPv4) as soon as the call is up and
+-then hourly; log in `/var/log/sntp.log`.
++then hourly; log in `/var/log/sntp.log`. The `call-up` hook's DNS
++update runs before that and fails the certificate check. After `sntp`
++moves the clock, `ipa-session` runs `update-dns.sh` as the modem user.
+ 
+ servrian runs as `lebenswelt` with TLS on port 2000. `portfwd`
+ (`portfwd.c`) binds 443 as root, drops to `lebenswelt`, and relays each
+@@ -147,7 +153,6 @@ it is inside `modem`.
+ `qmi-sms` (`qmi-sms.c`) talks to the modem's messaging service (WMS):
+ 
+ ```sh
+-qmi-sms watch                 # wait for messages, save each as it arrives
+ qmi-sms list                  # everything stored on the SIM and the modem
+ qmi-sms send +5511... 'text'  # UTF-8; long texts go out in parts
+ qmi-sms fetch DIR             # save stored messages, delete them on the modem
+@@ -158,18 +163,18 @@ Receiving is event-driven. The modem's default routes handed incoming
+ messages to a listening client and stored nothing, so `ipa-session`
+ runs `qmi-sms store` (store on the modem, notify) once per boot.
+ `modem` is the listener: the same process that holds the data call
+-also holds the WMS socket, between its 5-second call checks. `qmi-sms
+-watch` still waits by itself, for a machine that is not running
+-`modem`. Each new message runs the `wms` hook if it exists, and when
+-that exits 0 (or the file is absent) starts `~/.config/qmi/hooks/sms`
+-as the `/etc/modem` user without waiting, so the next part can be
++also holds the WMS socket, between its 5-second call checks. `modem`
++and `qmi-sms` run as the user from `/etc/modem` and are installed in
++that user's `~/.local/bin`. Each new message runs the `wms` hook if
++it exists, and when that exits 0 (or the file is absent) starts
++`~/.config/qmi/hooks/sms` without waiting, so the next part can be
+ saved while the hook answers. On this phone that
+ hook is `sms-claude`. A text the network delivers twice (same sender,
+ service centre time, part and text, about a minute apart; the first
+ copy was already deleted) is not saved again, and the hook is not
+ started for it. Store-and-notify is supposed to make the modem
+ acknowledge the network; this modem still gets that resend. If the
+-modem stops answering, the watcher exits and cron starts it again.
++modem stops answering, `modem` exits and `ipa-session` dials again.
+ 
+ Each message is one file in `$XDG_DATA_HOME/sms/new`, i.e.
+ `~lebenswelt/.local/share/sms/new` (`From:`, `Date:`, optional `Part:`,
+diff --git a/pkg/sanders/ipa-session b/pkg/sanders/ipa-session
+index e07e067..f18bea8 100755
+--- a/pkg/sanders/ipa-session
++++ b/pkg/sanders/ipa-session
+@@ -13,8 +13,10 @@
+ # and refreshes /run/modem.status (read by panel-status) every 15 s.
+ # When the holder ends a call as stalled (connected, but no traffic
+ # moving) twice in a row, the modem is restarted before the next dial.
+-# There is no RTC, so it also sets the clock over NTP once the call is
+-# up (until then TLS sees every certificate as expired) and every hour.
++# There is no RTC. /etc/modem before-user (sntp) runs as root once the
++# address is up, then modem becomes the user and call-up can publish
++# DNS. If that hook did not move the clock, this script sets it and
++# publishes once. After that, sntp runs hourly.
+ # Log: /var/log/ipa-session.log; call events: /run/modem/events.
+ # /etc/modem names the user, the APN and the SIM. Hooks are
+ # $HOME/.config/qmi/hooks/&lt;event&gt;.
+@@ -24,7 +26,8 @@ HOLDER=/run/modem/pid
+ ADDR=/run/modem-addr.pid
+ 
+ log() {
+-	echo "$*"
++	echo "[ipa] $*"
++	echo "[ipa] $*" &gt;&gt;/var/log/panel.log
+ 	echo "ipa-session: $*" &gt;/dev/kmsg 2&gt;/dev/null
+ }
+ 
+@@ -45,14 +48,29 @@ if alive $PIDFILE; then
+ fi
+ 
+ # A fresh root image ships the C tools as sources in /src.
+-for t in qmi-online ifaddr sntp qmi-sms modem-addr; do
++# /bin/modem is root-owned: it brings the call up, runs the
++# before-user hook, then becomes the user. qmi-sms stays in the
++# user's bin.
++for t in qmi-online ifaddr sntp modem-addr; do
+ 	[ -x /bin/$t ] || [ ! -r /src/$t.c ] ||
+ 		tcc -B/lib/tcc -I/include -O2 -o /bin/$t /src/$t.c
+ done
++u=$(sed -n 's/^user[ 	]*//p' /etc/modem | head -n 1)
++home=$(grep "^$u:" /etc/passwd | cut -d: -f6)
++localbin=$home/.local/bin
++if [ -n "$home" ]; then
++	mkdir -p "$localbin"
++	if [ ! -x "$localbin/qmi-sms" ] &amp;&amp; [ -r /src/qmi-sms.c ]; then
++		tcc -B/lib/tcc -I/include -O2 -o "$localbin/qmi-sms" /src/qmi-sms.c
++		chown "$u" "$localbin/qmi-sms"
++	fi
++fi
+ if [ ! -x /bin/modem ] &amp;&amp; [ -r /src/qmi-wds6.c ] &amp;&amp; [ -r /src/qmi-sms.c ]; then
+-	tcc -B/lib/tcc -I/include -I/src -DMODEM_EMBED -O2 -o /bin/modem \
+-		/src/qmi-wds6.c /src/qmi-sms.c
++	tcc -B/lib/tcc -I/include -I/src -DMODEM_EMBED -O2 \
++		-o /bin/modem /src/qmi-wds6.c /src/qmi-sms.c
+ fi
++touch /var/log/panel.log
++chmod 666 /var/log/panel.log
+ 
+ modem_rproc() {
+ 	for d in /sys/class/remoteproc/remoteproc*; do
+@@ -108,28 +126,50 @@ dial() {
+ 	addr_up
+ 	mkdir -p /run/modem
+ 	[ -n "$u" ] &amp;&amp; chown "$u" /run/modem
+-	QMI_AGG=5 modem &gt; /var/log/wds6.txt 2&gt;&amp;1
++	if [ ! -x /bin/modem ]; then
++		log "no /bin/modem"
++		return 1
++	fi
++	QMI_AGG=5 /bin/modem &gt; /var/log/wds6.txt 2&gt;&amp;1
+ 	alive $HOLDER || { log "call failed: $(grep start-network /var/log/wds6.txt | tail -1)"; return 1; }
+ 	log "call up: $(sed -n 's/^addr //p' /var/log/wds6.txt | tail -1)"
+ 	return 0
+ }
+ 
+ # Clock: right after a call comes up, then hourly. Log: /var/log/sntp.log.
++# call-up has already tried DNS and lost, because the certificate check
++# needs a clock past 1970. Publish once sntp has set it.
+ clock_tick=0
++publish_dns() {
++	u=$(modem_user)
++	home=$(grep "^$u:" /etc/passwd | cut -d: -f6)
++	script=$home/.local/bin/update-dns.sh
++	[ -n "$u" ] &amp;&amp; [ -x "$script" ] || return 0
++	log "clock set, publishing DNS"
++	if su "$u" -c "$script" &gt;&gt;"$home/log/update-dns.log" 2&gt;&amp;1; then
++		log "DNS published"
++	else
++		log "DNS publish failed"
++	fi
++}
++
+ clock() {
+-	if [ "$(date +%Y)" -lt 2025 ] || [ $clock_tick -ge 240 ]; then
+-		sntp &gt;&gt;/var/log/sntp.log 2&gt;&amp;1 &amp;&amp; clock_tick=0
++	year=$(date +%Y)
++	if [ "$year" -lt 2025 ] || [ $clock_tick -ge 240 ]; then
++		if sntp &gt;&gt;/var/log/sntp.log 2&gt;&amp;1; then
++			clock_tick=0
++			[ "$year" -lt 2025 ] &amp;&amp; publish_dns
++		fi
+ 	fi
+ 	clock_tick=$((clock_tick + 1))
+ }
+ 
+ # SMS: incoming messages are stored on the modem (the default route hands
+-# them to a listening client and keeps nothing). The receiver itself,
+-# "qmi-sms watch", runs from lebenswelt's crontab (pkg/sanders/README.md).
++# them to a listening client and keeps nothing). modem is the listener.
+ sms_routes=
+ sms() {
+ 	[ -n "$sms_routes" ] &amp;&amp; return
+-	qmi-sms store &gt;&gt;/var/log/sms.log 2&gt;&amp;1 &amp;&amp; sms_routes=1
++	"$localbin/qmi-sms" store &gt;&gt;/var/log/sms.log 2&gt;&amp;1 &amp;&amp; sms_routes=1
+ }
+ 
+ status() {
+diff --git a/pkg/sanders/modem-addr.c b/pkg/sanders/modem-addr.c
+index 4fa4a75..1b8ea48 100644
+--- a/pkg/sanders/modem-addr.c
++++ b/pkg/sanders/modem-addr.c
+@@ -25,6 +25,7 @@
+ #include &lt;pwd.h&gt;
+ #include &lt;stdint.h&gt;
+ #include &lt;stdio.h&gt;
++#include "panel-log.h"
+ #include &lt;stdlib.h&gt;
+ #include &lt;string.h&gt;
+ #include &lt;sys/stat.h&gt;
+@@ -388,7 +389,13 @@ static int one_line(int fd, char *line)
+ 		rc = write_dns(n, tok);
+ 	else if (!strcmp(tok[0], "sys") &amp;&amp; n == 4)
+ 		rc = write_sys(tok[1], tok[2], tok[3]);
+-	fprintf(stderr, "%s -&gt; %s\n", tok[0], rc ? "err" : "ok");
++	{
++		char line[64];
++
++		snprintf(line, sizeof(line), "%s -&gt; %s", tok[0], rc ? "err" : "ok");
++		fprintf(stderr, "[addr] %s\n", line);
++		panel_log("addr", line);
++	}
+ 	return reply(fd, rc);
+ }
+ 
+diff --git a/pkg/sanders/modem.example b/pkg/sanders/modem.example
+index 902a052..7669670 100644
+--- a/pkg/sanders/modem.example
++++ b/pkg/sanders/modem.example
+@@ -4,3 +4,6 @@
+ # user NAME
+ # aid 32-hex-digits
+ # apn NAME family 6 iface rmnet0 mux 1 sub primary parent rmnet_ipa0
++# Run as root after the address is installed, before the process
++# becomes the user. Without an RTC this sets the clock so TLS works.
++# before-user /bin/sntp
+diff --git a/pkg/sanders/panel-log.h b/pkg/sanders/panel-log.h
+new file mode 100644
+index 0000000..8938544
+--- /dev/null
++++ b/pkg/sanders/panel-log.h
+@@ -0,0 +1,15 @@
++/* One line in /var/log/panel.log. The panel tails this file, so the
++ * order is the order the lines were written. */
++#ifndef PANEL_LOG_H
++#define PANEL_LOG_H
++#include &lt;stdio.h&gt;
++static void panel_log(const char *name, const char *msg)
++{
++	FILE *f = fopen("/var/log/panel.log", "a");
++
++	if (!f)
++		return;
++	fprintf(f, "[%s] %s\n", name, msg);
++	fclose(f);
++}
++#endif
+diff --git a/pkg/sanders/panel-status b/pkg/sanders/panel-status
+index fc32402..c2a8b61 100755
+--- a/pkg/sanders/panel-status
++++ b/pkg/sanders/panel-status
+@@ -235,66 +235,74 @@ draw() {
+ 		PREV_IF=
+ 	fi
+ 
+-	# Messages qmi-sms watch saved and nobody has moved out of new/.
+-	SMS=none
+-	smsdir=/home/lebenswelt/.local/share/sms/new
+-	set -- $smsdir/*
+-	if [ -e "$1" ]; then
+-		last=$(ls -t $smsdir | head -n 1)
+-		from=$(sed -n 's/^From: //p' "$smsdir/$last")
+-		SMS="$# new, last from $from"
+-	fi
+-
+-	if [ -d /sys/class/net/usb0 ]; then
+-		uop=$(cat /sys/class/net/usb0/operstate 2&gt;/dev/null)
+-		uip=$(if_addr usb0 4)
+-		USB="$uop"
+-		[ -n "$uip" ] &amp;&amp; USB="$USB  $uip"
+-	else
+-		USB="down"
+-	fi
+-
+ 	out=/dev/tty0
+ 	[ -n "$DASH_OUT" ] &amp;&amp; out=$DASH_OUT
+ 	{
+ 		printf '\033[H\033[J'
+-		cat &lt;&lt; 'LOGO'
+-             _._            
+-           e/` '\,.eo-__.   
+-          '/.' .|_/e--. '\e 
+-    ,;-o-.'|`  //e    e\ |` 
++		# 67 columns, the width of this framebuffer font. One pad
++		# for the whole picture so the lines stay aligned.
++		awk -v cols=67 '
++		BEGIN { max = 0 }
++		{
++			line = $0
++			sub(/[ \t]+$/, "", line)
++			lines[NR] = line
++			if (length(line) &gt; max)
++				max = length(line)
++		}
++		END {
++			pad = int((cols - max) / 2)
++			if (pad &lt; 0)
++				pad = 0
++			for (i = 1; i &lt;= NR; i++)
++				printf "%*s%s\n", pad, "", lines[i]
++		}' &lt;&lt; 'LOGO'
++             _._
++           e/` '\,.eo-__.
++          '/.' .|_/e--. '\e
++    ,;-o-.'|`  //e    e\ |`
+   ./' ,e0\o   //-o.__. ,. \'
+  ./` /' -/e   e\o_/___.  \|'
+  e|`/`,o-o\  /v-/e_.  '\. \.
+ '/  ._e._, \ //    \`  \e |'
+ '|'"/     \.V |    `|' `|'|`
+ `|e`|'    | # /    `|.  |`|`
+-e|` `    /\- ,\    e|'  '\` 
+- '`    _/  / / \     `  `|' 
+-   .,wW'^^^//;^-^;^;w_      
++e|` `    /\- ,\    e|'  '\`
++ '`    _/  / / \     `  `|'
++   .,wW'^^^//;^-^;^;w_
+ LOGO
+ 		echo
+-		printf '%-8s %s\n' kernel "$(uname -r)"
+-		printf '%-8s %s\n' up "$UP"
+-		printf '%-8s %s%%   load %s   %s\n' cpu "$CPU" "$LOAD" "$PROCS"
+-		printf '%-8s %s / %s MB free\n' mem "$MEMFREE" "$MEMTOTAL"
+-		printf '%-8s %s MB free\n' root "$ROOT"
++		printf '%-33s %s\n' "os Lin0" "up $UP"
++		printf '%s\n' "kernel $(uname -r)"
++		printf '%-33s %s\n' "battery ${BAT}% $CHG" "temp cpu ${CPUT}C  gpu ${GPU}C"
++		printf '%-33s %s\n' "cpu ${CPU}%  load $LOAD" "mem ${MEMFREE} / ${MEMTOTAL} MB"
++		printf '%-33s %s\n' "root ${ROOT} MB" "wifi $WIFI"
+ 		echo
+-		printf '%-8s %s%% %s\n' battery "$BAT" "$CHG"
+-		printf '%-8s cpu %sC   gpu %sC\n' temp "$CPUT" "$GPU"
+-		echo
+-		printf '%-8s %s\n' wifi "$WIFI"
+ 		printf '%-8s %s\n' modem "$MODEM"
+ 		printf '%-8s %s\n' network "$RADIO"
+ 		printf '%-8s %s\n' apn "$APN"
+ 		printf '%-8s %s\n' signal "$SIG"
+ 		printf '%-8s %s\n' ipv6 "$IPV6"
+ 		printf '%-8s %s\n' rate "$RATE"
+-		printf '%-8s %s\n' sms "$SMS"
+-		printf '%-8s %s\n' usb "$USB"
+ 		echo '-------------------------------------------------------------------'
+-		# lebenswelt's programs (servrian and friends), first 20.
+-		ps -u lebenswelt -o pid,rss,etime,args 2&gt;/dev/null | head -n 21 | cut -c 1-67
++		# Ten lines, header included, so the log below does not move.
++		ps -u lebenswelt -o pid,rss,etime,args 2&gt;/dev/null | head -n 10 &gt; /tmp/panel-ps
++		n=$(wc -l &lt; /tmp/panel-ps)
++		cat /tmp/panel-ps
++		while [ "$n" -lt 10 ]; do
++			echo
++			n=$((n + 1))
++		done
++		echo '-------------------------------------------------------------------'
++		# Latest lines in the order they were written. Twelve lines,
++		# so the block does not change height.
++		tail -n 12 /var/log/panel.log 2&gt;/dev/null &gt; /tmp/panel-log
++		n=$(wc -l &lt; /tmp/panel-log)
++		cat /tmp/panel-log
++		while [ "$n" -lt 12 ]; do
++			echo
++			n=$((n + 1))
++		done
+ 	} &gt; "$out"
+ }
+ 
+diff --git a/pkg/sanders/qmi-hook.h b/pkg/sanders/qmi-hook.h
+index a63ff8f..fc2cac4 100644
+--- a/pkg/sanders/qmi-hook.h
++++ b/pkg/sanders/qmi-hook.h
+@@ -135,9 +135,8 @@ static int qmi_hook(const char *name, const char *msg, int bg)
+ 		signal(SIGCHLD, SIG_DFL);
+ 		for (fd = 3; fd &lt; 64; fd++)
+ 			close(fd);
+-		/* qmi-wds6 is root and must become the user. qmi-sms already
+-		 * is that user: initgroups/setuid fail then, and the hook
+-		 * would exit before it ran. */
++		/* modem drops to the user before the holder. A root
++		 * qmi-sms still has to drop here. */
+ 		if (geteuid() == 0) {
+ 			if (initgroups(user, gid) || setgid(gid) || setuid(uid) ||
+ 			    geteuid() == 0)
+diff --git a/pkg/sanders/qmi-sms.c b/pkg/sanders/qmi-sms.c
+index d172285..4857f8c 100644
+--- a/pkg/sanders/qmi-sms.c
++++ b/pkg/sanders/qmi-sms.c
+@@ -1,12 +1,9 @@
+ /* SMS over QMI WMS (service 5) on QRTR.
+  *
+- *   tcc -B/lib/tcc -I/include -O2 -o /bin/qmi-sms /src/qmi-sms.c
++ *   tcc -B/lib/tcc -I/include -O2 -o qmi-sms qmi-sms.c
+  *   qmi-sms list              print every message on the SIM and modem
+  *   qmi-sms fetch DIR         save received messages under DIR/new, then
+  *                             delete them from the SIM/modem
+- *   qmi-sms watch [DIR]       stay connected and save each message as the
+- *                             modem announces it (DIR defaults to
+- *                             $XDG_DATA_HOME/sms, i.e. ~/.local/share/sms)
+  *   qmi-sms send NUMBER TEXT  send (UTF-8; long texts go in several parts)
+  *   qmi-sms routes            show where the modem puts incoming messages
+  *   qmi-sms store             route incoming messages to modem storage
+@@ -34,6 +31,7 @@
+ #include &lt;linux/qrtr.h&gt;
+ #include &lt;stdint.h&gt;
+ #include &lt;stdio.h&gt;
++#include "panel-log.h"
+ #include &lt;stdlib.h&gt;
+ #include &lt;string.h&gt;
+ #include &lt;sys/socket.h&gt;
+@@ -983,17 +981,6 @@ int sms_poll(int timeout_ms)
+ 	return 0;
+ }
+ 
+-static int cmd_watch(int sock, const char *dir)
+-{
+-	if (sms_arm(sock, dir))
+-		return 1;
+-	printf("watching, saving to %s/new\n", dir);
+-	fflush(stdout);
+-	for (;;)
+-		if (sms_poll(-1))
+-			return 1;
+-}
+-
+ /* ---- sending ----------------------------------------------------- */
+ 
+ static int raw_send(int sock, const uint8_t *pdu, int len)
+@@ -1180,8 +1167,16 @@ static int cmd_routes(int sock)
+ 	cnt = ru16(v);
+ 	for (i = 0; i &lt; cnt &amp;&amp; 2 + (i + 1) * 4 &lt;= ln; i++) {
+ 		const uint8_t *r = v + 2 + i * 4;
+-		printf("type %u class %u -&gt; %s, %s\n", r[0], r[1],
+-		       r[2] &lt; 2 ? st[r[2]] : "none", r[3] &lt; 4 ? act[r[3]] : "?");
++		{
++			char line[80];
++
++			snprintf(line, sizeof(line),
++				 "type %u class %u -&gt; %s, %s", r[0], r[1],
++				 r[2] &lt; 2 ? st[r[2]] : "?",
++				 r[3] &lt; 4 ? act[r[3]] : "?");
++			printf("[sms] %s\n", line);
++			panel_log("sms", line);
++		}
+ 	}
+ 	return 0;
+ }
+@@ -1301,7 +1296,7 @@ int main(int argc, char **argv)
+ 	if (argc &gt;= 2 &amp;&amp; !strcmp(argv[1], "selftest"))
+ 		return selftest();
+ 	if (argc &lt; 2) {
+-		fprintf(stderr, "usage: qmi-sms list | fetch DIR | watch [DIR]"
++		fprintf(stderr, "usage: qmi-sms list | fetch DIR"
+ 				" | send NUMBER TEXT | routes | store | number\n");
+ 		return 2;
+ 	}
+@@ -1319,17 +1314,6 @@ int main(int argc, char **argv)
+ 		rc = cmd_list(sock);
+ 	else if (!strcmp(argv[1], "fetch") &amp;&amp; argc == 3)
+ 		rc = cmd_fetch(sock, argv[2]);
+-	else if (!strcmp(argv[1], "watch") &amp;&amp; argc &lt;= 3) {
+-		char dir[512];
+-		const char *x = getenv("XDG_DATA_HOME"), *h = getenv("HOME");
+-		if (argc == 3)
+-			snprintf(dir, sizeof(dir), "%s", argv[2]);
+-		else if (x &amp;&amp; *x)
+-			snprintf(dir, sizeof(dir), "%s/sms", x);
+-		else
+-			snprintf(dir, sizeof(dir), "%s/.local/share/sms", h ? h : ".");
+-		rc = cmd_watch(sock, dir);
+-	}
+ 	else if (!strcmp(argv[1], "send") &amp;&amp; argc == 4)
+ 		rc = cmd_send(sock, argv[2], argv[3]);
+ 	else if (!strcmp(argv[1], "routes"))
+diff --git a/pkg/sanders/qmi-wds6.c b/pkg/sanders/qmi-wds6.c
+index 64bb447..21e1994 100644
+--- a/pkg/sanders/qmi-wds6.c
++++ b/pkg/sanders/qmi-wds6.c
+@@ -17,9 +17,11 @@
+ #include &lt;sys/un.h&gt;
+ #include &lt;grp.h&gt;
+ #include &lt;pwd.h&gt;
++#include &lt;sys/wait.h&gt;
+ #include &lt;unistd.h&gt;
+ #include "qmi-hook.h"
+ #include "qmi-sms.h"
++#include "panel-log.h"
+ 
+ #define QMI_REQUEST  0
+ #define QMI_RESPONSE 2
+@@ -43,6 +45,7 @@ static char apn[64];
+ static char rmnet_name[32];
+ static char cfg_parent[32];
+ static char cfg_user[32];
++static char before_user[160];
+ static char sms_dir[256];
+ static int mux_id;
+ static int cfg_family;
+@@ -706,18 +709,6 @@ static void write_resolv(const uint8_t dns[][16], int n)
+ 		printf("resolv.conf failed\n");
+ }
+ 
+-static int same_prefix(const uint8_t *a, const uint8_t *b, int bits)
+-{
+-	int i;
+-
+-	for (i = 0; bits &gt; 0; i++, bits -= 8) {
+-		uint8_t m = bits &gt;= 8 ? 0xff : (uint8_t)(0xff &lt;&lt; (8 - bits));
+-		if ((a[i] ^ b[i]) &amp; m)
+-			return 0;
+-	}
+-	return 1;
+-}
+-
+ static int take_ipv6(const uint8_t *buf, int n, int fresh)
+ {
+ 	const uint8_t *p, *end;
+@@ -752,13 +743,12 @@ static int take_ipv6(const uint8_t *buf, int n, int fresh)
+ 		p += ln;
+ 	}
+ 	if (!fresh) {
+-		/* Holder re-check: only act when the prefix moved. */
++		/* Holder re-check. The carrier can hand out a new address
++		 * inside the same prefix; DNS publishes the whole address. */
+ 		ifindex = if_nametoindex(rmnet_name);
+ 		if (!have_addr || !ifindex)
+ 			return 0;
+-		/* The modem makes up a new interface ID on every query; the
+-		 * network routes the whole prefix, so only that counts. */
+-		if (prefix == cur_prefix &amp;&amp; same_prefix(addr, cur_addr, prefix))
++		if (prefix == cur_prefix &amp;&amp; memcmp(addr, cur_addr, 16) == 0)
+ 			return 0;
+ 		if (!addr_any(cur_addr))
+ 			addr_del(ifindex, cur_addr, cur_prefix);
+@@ -933,6 +923,17 @@ static void event(const char *ind, const char *hook, const char *msg)
+ 		fprintf(f, " (hook %d)", hc);
+ 	fprintf(f, "\n");
+ 	fclose(f);
++	{
++		char line[192];
++
++		if (hc == -2)
++			snprintf(line, sizeof(line), "%s (hook timeout)", msg);
++		else if (hc &gt;= 0)
++			snprintf(line, sizeof(line), "%s (hook %d)", msg, hc);
++		else
++			snprintf(line, sizeof(line), "%s", msg);
++		panel_log("modem", line);
++	}
+ }
+ 
+ /* WDS Get Packet Service Status: TLV 0x01 is the connection status
+@@ -973,7 +974,7 @@ static int pkt_status(int sock, uint32_t node, uint32_t port, uint16_t txn,
+ /* The forked holder keeps the WDS client (the call lives as long as
+  * this socket) and watches it: it exits when the network drops the
+  * call or the modem stops answering, so ipa-session can dial again,
+- * and swaps the rmnet0 address when the network hands out a new prefix.
++ * and swaps the rmnet0 address when the network hands out a new one.
+  */
+ static void hold_client(int sock, uint32_t node, uint32_t port, uint16_t txn)
+ {
+@@ -1046,7 +1047,7 @@ static void hold_client(int sock, uint32_t node, uint32_t port, uint16_t txn)
+ 				     reply, sizeof(reply));
+ 			if (n &gt; (int)sizeof(struct qmi_hdr) &amp;&amp;
+ 			    take_ipv6(reply, n, 0) == 1)
+-				event("wds", "ip-changed", "new prefix from the network");
++				event("wds", "ip-changed", "new address from the network");
+ 		}
+ 		{
+ 			long tx_ok, rx_ok, ap = link_tx_packets();
+@@ -1123,6 +1124,16 @@ static int load_config(void)
+ 			continue;
+ 		if (!strcmp(w[0], "user")) {
+ 			snprintf(cfg_user, sizeof(cfg_user), "%s", w[1]);
++		} else if (!strcmp(w[0], "before-user")) {
++			before_user[0] = 0;
++			for (i = 1; i &lt; n; i++) {
++				size_t len = strlen(before_user);
++				int wr = snprintf(before_user + len,
++						  sizeof(before_user) - len,
++						  "%s%s", len ? " " : "", w[i]);
++				if (wr &lt; 0 || (size_t)wr &gt;= sizeof(before_user) - len)
++					break;
++			}
+ 		} else if (!strcmp(w[0], "apn")) {
+ 			if (got) {
+ 				fprintf(stderr, "modem: only the first apn line is started\n");
+@@ -1156,9 +1167,12 @@ static int load_config(void)
+ 	return 0;
+ }
+ 
+-static int become_user(void)
++/* Root until the address is up and the before-user hook has run.
++ * The binary is /bin/modem, owned by root. */
++static int drop_user(void)
+ {
+ 	struct passwd *pw;
++	uid_t uid = geteuid();
+ 
+ 	pw = getpwnam(cfg_user);
+ 	if (!pw || pw-&gt;pw_uid == 0)
+@@ -1167,9 +1181,9 @@ static int become_user(void)
+ 	setenv("HOME", pw-&gt;pw_dir, 1);
+ 	setenv("USER", pw-&gt;pw_name, 1);
+ 	setenv("LOGNAME", pw-&gt;pw_name, 1);
+-	if (geteuid() == pw-&gt;pw_uid)
++	if (uid == pw-&gt;pw_uid)
+ 		return 0;
+-	if (geteuid() != 0 || initgroups(pw-&gt;pw_name, pw-&gt;pw_gid) ||
++	if (uid != 0 || initgroups(pw-&gt;pw_name, pw-&gt;pw_gid) ||
+ 	    setgid(pw-&gt;pw_gid) || setuid(pw-&gt;pw_uid)) {
+ 		fprintf(stderr, "modem: cannot become %s\n", cfg_user);
+ 		return -1;
+@@ -1177,6 +1191,37 @@ static int become_user(void)
+ 	return 0;
+ }
+ 
++/* /etc/modem: before-user COMMAND. The call is up, we are still root. */
++static void run_before_user(void)
++{
++	pid_t pid;
++	int st;
++
++	if (!before_user[0])
++		return;
++	if (geteuid() != 0) {
++		printf("before-user skipped, not root\n");
++		return;
++	}
++	printf("before-user: %s\n", before_user);
++	fflush(stdout);
++	pid = fork();
++	if (pid &lt; 0) {
++		printf("before-user fork: %s\n", strerror(errno));
++		return;
++	}
++	if (pid == 0) {
++		execl("/bin/sh", "sh", "-c", before_user, (char *)NULL);
++		_exit(127);
++	}
++	while (waitpid(pid, &amp;st, 0) &lt; 0 &amp;&amp; errno == EINTR)
++		;
++	if (WIFEXITED(st))
++		printf("before-user exit %d\n", WEXITSTATUS(st));
++	else
++		printf("before-user did not exit\n");
++}
++
+ int main(void)
+ {
+ 	uint32_t wds_node = 0, wds_port = 0, wda_node = 0, wda_port = 0;
+@@ -1193,8 +1238,12 @@ int main(void)
+ 	struct ep_info ep;
+ 
+ 	setvbuf(stdout, NULL, _IOLBF, 0);
+-	if (load_config() || become_user())
++	if (load_config())
+ 		return 1;
++	if (geteuid() != 0) {
++		fprintf(stderr, "modem: must be started as root\n");
++		return 1;
++	}
+ 	family = (uint8_t)cfg_family;
+ 	if (getenv("QMI_AGG"))
+ 		agg = (uint32_t)strtoul(getenv("QMI_AGG"), NULL, 0);
+@@ -1361,6 +1410,9 @@ int main(void)
+ 			take_ipv6(saved, gn, 1);
+ 		}
+ 	}
++	run_before_user();
++	if (drop_user())
++		return 1;
+ 	hold_client(sock, wds_node, wds_port, txn);
+ 	return 0;
+ }
+diff --git a/pkg/sanders/sntp.c b/pkg/sanders/sntp.c
+index 3499b48..42ea285 100644
+--- a/pkg/sanders/sntp.c
++++ b/pkg/sanders/sntp.c
+@@ -18,6 +18,7 @@
+ #include &lt;sys/time.h&gt;
+ #include &lt;time.h&gt;
+ #include &lt;unistd.h&gt;
++#include "panel-log.h"
+ 
+ #define NTP_UNIX_DELTA 2208988800u /* 1900-01-01 to 1970-01-01, seconds */
+ 
+@@ -131,11 +132,19 @@ int main(int argc, char **argv)
+ 			s = tv.tv_sec;
+ 			strftime(when, sizeof(when), "%Y-%m-%d %H:%M:%S UTC",
+ 				 gmtime(&amp;s));
+-			printf("%s: %s (moved %.3f s)\n", *hosts, when, off / 1e6);
++			{
++				char line[160];
++
++				snprintf(line, sizeof(line), "%s: %s (moved %.3f s)",
++					 *hosts, when, off / 1e6);
++				printf("[sntp] %s\n", line);
++				panel_log("sntp", line);
++			}
+ 			return 0;
+ 		}
+ 		freeaddrinfo(res);
+-		fprintf(stderr, "sntp: %s: no answer\n", *hosts);
++		fprintf(stderr, "[sntp] %s: no answer\n", *hosts);
++		panel_log("sntp", "no answer");
+ 	}
+ 	return 1;
+ }
+</pre>
