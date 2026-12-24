@@ -4,3 +4,6 @@
 # user NAME
 # aid 32-hex-digits
 # apn NAME family 6 iface rmnet0 mux 1 sub primary parent rmnet_ipa0
+# Run as root after the address is installed, before the process
+# becomes the user. Without an RTC this sets the clock so TLS works.
+# before-user /bin/sntp

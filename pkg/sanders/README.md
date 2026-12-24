@@ -38,9 +38,11 @@ battery (`/sys/class/power_supply/qcom-battery`) and charger
   `10.42.0.2/24`), Dropbear, and the Wi-Fi modules, and starts
   `ipa-session` 20 s after boot (touch `/etc/no-mobile-data` to keep the
   modem off). The foreground process is `panel-status`. Do not kill it.
-- `panel-status` redraws `/dev/tty0` every 5 seconds: kernel, battery,
-  temperatures, Wi-Fi, modem, network, APN, signal, IPv6, rate, USB.
-  The network lines come from `/run/modem.status`.
+- `panel-status` redraws `/dev/tty0` every 5 seconds. Short facts
+  (battery, uptime, temperatures, Wi-Fi, cpu, memory) share lines.
+  Under that, ten lines of `lebenswelt` processes, then the last
+  lines of `/var/log/panel.log`. Each program appends there as it
+  goes, with `[name]` at the start of the line. The network lines come from `/run/modem.status`.
 - `modem-start` mounts fsg and persist, loads `rmtfs_mem`, `rmnet`,
   `ipa2-lite` and `qcom_q6v5_mss`, starts `tqftpserv` and `rmtfs`, then
   starts remoteproc `4080000`.
@@ -65,8 +67,10 @@ AID for this phone are not in this tree.
 modem online. `qmi-online panel` only reads: carrier, radio,
 registration and LTE signal. `modem-addr` is root. It listens on
 `/run/modem-addr.sock` and installs or removes the `rmnet` interface,
-the address, the route and `/etc/resolv.conf`. `modem` drops to the
-configured user, opens the WDS and WMS sockets, and asks `modem-addr`
+the address, the route and `/etc/resolv.conf`. `/bin/modem` is root. After the address is on
+the interface it runs the `before-user` command from `/etc/modem`
+(this phone: `/bin/sntp`), then becomes the configured user. It opens
+the WDS and WMS sockets and asks `modem-addr`
 when the address changes. A forked holder keeps the call
 (`/run/modem/pid`). Every 5 s it asks the modem for the call state and
 also waits on the text socket; it ends the call when the network has
@@ -78,8 +82,8 @@ packets never reached the modem, or the modem sent 10 or more and got
 nothing back (an idle link moves none of them). After two stalls in a
 row `ipa-session` restarts the modem before dialing. Every 60 s, or
 when the modem flags reconfiguration, it re-reads the address and
-swaps it if the prefix changed (the modem makes up a new interface ID
-on every query, so that part is ignored). The kernel takes routes from
+swaps it if the address changed, including a new address in the same
+prefix. The kernel takes routes from
 router advertisements (`accept_ra=2`) but makes no SLAAC address
 (`autoconf=0`). Each event is a line in `/run/modem/events`. The
 holder runs `$HOME/.config/qmi/hooks/<name>` as the configured user.
@@ -105,7 +109,9 @@ call it.
 There is no RTC: the phone boots at 1970, and every TLS certificate
 looks expired until the clock is set. `ipa-session` runs `sntp`
 (`sntp.c`, one SNTP query, IPv6 or IPv4) as soon as the call is up and
-then hourly; log in `/var/log/sntp.log`.
+then hourly; log in `/var/log/sntp.log`. The `call-up` hook's DNS
+update runs before that and fails the certificate check. After `sntp`
+moves the clock, `ipa-session` runs `update-dns.sh` as the modem user.
 
 servrian runs as `lebenswelt` with TLS on port 2000. `portfwd`
 (`portfwd.c`) binds 443 as root, drops to `lebenswelt`, and relays each
@@ -147,7 +153,6 @@ it is inside `modem`.
 `qmi-sms` (`qmi-sms.c`) talks to the modem's messaging service (WMS):
 
 ```sh
-qmi-sms watch                 # wait for messages, save each as it arrives
 qmi-sms list                  # everything stored on the SIM and the modem
 qmi-sms send +5511... 'text'  # UTF-8; long texts go out in parts
 qmi-sms fetch DIR             # save stored messages, delete them on the modem
@@ -158,18 +163,18 @@ Receiving is event-driven. The modem's default routes handed incoming
 messages to a listening client and stored nothing, so `ipa-session`
 runs `qmi-sms store` (store on the modem, notify) once per boot.
 `modem` is the listener: the same process that holds the data call
-also holds the WMS socket, between its 5-second call checks. `qmi-sms
-watch` still waits by itself, for a machine that is not running
-`modem`. Each new message runs the `wms` hook if it exists, and when
-that exits 0 (or the file is absent) starts `~/.config/qmi/hooks/sms`
-as the `/etc/modem` user without waiting, so the next part can be
+also holds the WMS socket, between its 5-second call checks. `modem`
+and `qmi-sms` run as the user from `/etc/modem` and are installed in
+that user's `~/.local/bin`. Each new message runs the `wms` hook if
+it exists, and when that exits 0 (or the file is absent) starts
+`~/.config/qmi/hooks/sms` without waiting, so the next part can be
 saved while the hook answers. On this phone that
 hook is `sms-claude`. A text the network delivers twice (same sender,
 service centre time, part and text, about a minute apart; the first
 copy was already deleted) is not saved again, and the hook is not
 started for it. Store-and-notify is supposed to make the modem
 acknowledge the network; this modem still gets that resend. If the
-modem stops answering, the watcher exits and cron starts it again.
+modem stops answering, `modem` exits and `ipa-session` dials again.
 
 Each message is one file in `$XDG_DATA_HOME/sms/new`, i.e.
 `~lebenswelt/.local/share/sms/new` (`From:`, `Date:`, optional `Part:`,

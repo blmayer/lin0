@@ -25,6 +25,7 @@
 #include <pwd.h>
 #include <stdint.h>
 #include <stdio.h>
+#include "panel-log.h"
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -388,7 +389,13 @@ static int one_line(int fd, char *line)
 		rc = write_dns(n, tok);
 	else if (!strcmp(tok[0], "sys") && n == 4)
 		rc = write_sys(tok[1], tok[2], tok[3]);
-	fprintf(stderr, "%s -> %s\n", tok[0], rc ? "err" : "ok");
+	{
+		char line[64];
+
+		snprintf(line, sizeof(line), "%s -> %s", tok[0], rc ? "err" : "ok");
+		fprintf(stderr, "[addr] %s\n", line);
+		panel_log("addr", line);
+	}
 	return reply(fd, rc);
 }
 

@@ -13,8 +13,10 @@
 # and refreshes /run/modem.status (read by panel-status) every 15 s.
 # When the holder ends a call as stalled (connected, but no traffic
 # moving) twice in a row, the modem is restarted before the next dial.
-# There is no RTC, so it also sets the clock over NTP once the call is
-# up (until then TLS sees every certificate as expired) and every hour.
+# There is no RTC. /etc/modem before-user (sntp) runs as root once the
+# address is up, then modem becomes the user and call-up can publish
+# DNS. If that hook did not move the clock, this script sets it and
+# publishes once. After that, sntp runs hourly.
 # Log: /var/log/ipa-session.log; call events: /run/modem/events.
 # /etc/modem names the user, the APN and the SIM. Hooks are
 # $HOME/.config/qmi/hooks/<event>.
@@ -24,7 +26,8 @@ HOLDER=/run/modem/pid
 ADDR=/run/modem-addr.pid
 
 log() {
-	echo "$*"
+	echo "[ipa] $*"
+	echo "[ipa] $*" >>/var/log/panel.log
 	echo "ipa-session: $*" >/dev/kmsg 2>/dev/null
 }
 
@@ -45,14 +48,29 @@ if alive $PIDFILE; then
 fi
 
 # A fresh root image ships the C tools as sources in /src.
-for t in qmi-online ifaddr sntp qmi-sms modem-addr; do
+# /bin/modem is root-owned: it brings the call up, runs the
+# before-user hook, then becomes the user. qmi-sms stays in the
+# user's bin.
+for t in qmi-online ifaddr sntp modem-addr; do
 	[ -x /bin/$t ] || [ ! -r /src/$t.c ] ||
 		tcc -B/lib/tcc -I/include -O2 -o /bin/$t /src/$t.c
 done
-if [ ! -x /bin/modem ] && [ -r /src/qmi-wds6.c ] && [ -r /src/qmi-sms.c ]; then
-	tcc -B/lib/tcc -I/include -I/src -DMODEM_EMBED -O2 -o /bin/modem \
-		/src/qmi-wds6.c /src/qmi-sms.c
+u=$(sed -n 's/^user[ 	]*//p' /etc/modem | head -n 1)
+home=$(grep "^$u:" /etc/passwd | cut -d: -f6)
+localbin=$home/.local/bin
+if [ -n "$home" ]; then
+	mkdir -p "$localbin"
+	if [ ! -x "$localbin/qmi-sms" ] && [ -r /src/qmi-sms.c ]; then
+		tcc -B/lib/tcc -I/include -O2 -o "$localbin/qmi-sms" /src/qmi-sms.c
+		chown "$u" "$localbin/qmi-sms"
+	fi
 fi
+if [ ! -x /bin/modem ] && [ -r /src/qmi-wds6.c ] && [ -r /src/qmi-sms.c ]; then
+	tcc -B/lib/tcc -I/include -I/src -DMODEM_EMBED -O2 \
+		-o /bin/modem /src/qmi-wds6.c /src/qmi-sms.c
+fi
+touch /var/log/panel.log
+chmod 666 /var/log/panel.log
 
 modem_rproc() {
 	for d in /sys/class/remoteproc/remoteproc*; do
@@ -108,28 +126,50 @@ dial() {
 	addr_up
 	mkdir -p /run/modem
 	[ -n "$u" ] && chown "$u" /run/modem
-	QMI_AGG=5 modem > /var/log/wds6.txt 2>&1
+	if [ ! -x /bin/modem ]; then
+		log "no /bin/modem"
+		return 1
+	fi
+	QMI_AGG=5 /bin/modem > /var/log/wds6.txt 2>&1
 	alive $HOLDER || { log "call failed: $(grep start-network /var/log/wds6.txt | tail -1)"; return 1; }
 	log "call up: $(sed -n 's/^addr //p' /var/log/wds6.txt | tail -1)"
 	return 0
 }
 
 # Clock: right after a call comes up, then hourly. Log: /var/log/sntp.log.
+# call-up has already tried DNS and lost, because the certificate check
+# needs a clock past 1970. Publish once sntp has set it.
 clock_tick=0
+publish_dns() {
+	u=$(modem_user)
+	home=$(grep "^$u:" /etc/passwd | cut -d: -f6)
+	script=$home/.local/bin/update-dns.sh
+	[ -n "$u" ] && [ -x "$script" ] || return 0
+	log "clock set, publishing DNS"
+	if su "$u" -c "$script" >>"$home/log/update-dns.log" 2>&1; then
+		log "DNS published"
+	else
+		log "DNS publish failed"
+	fi
+}
+
 clock() {
-	if [ "$(date +%Y)" -lt 2025 ] || [ $clock_tick -ge 240 ]; then
-		sntp >>/var/log/sntp.log 2>&1 && clock_tick=0
+	year=$(date +%Y)
+	if [ "$year" -lt 2025 ] || [ $clock_tick -ge 240 ]; then
+		if sntp >>/var/log/sntp.log 2>&1; then
+			clock_tick=0
+			[ "$year" -lt 2025 ] && publish_dns
+		fi
 	fi
 	clock_tick=$((clock_tick + 1))
 }
 
 # SMS: incoming messages are stored on the modem (the default route hands
-# them to a listening client and keeps nothing). The receiver itself,
-# "qmi-sms watch", runs from lebenswelt's crontab (pkg/sanders/README.md).
+# them to a listening client and keeps nothing). modem is the listener.
 sms_routes=
 sms() {
 	[ -n "$sms_routes" ] && return
-	qmi-sms store >>/var/log/sms.log 2>&1 && sms_routes=1
+	"$localbin/qmi-sms" store >>/var/log/sms.log 2>&1 && sms_routes=1
 }
 
 status() {

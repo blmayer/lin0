@@ -17,9 +17,11 @@
 #include <sys/un.h>
 #include <grp.h>
 #include <pwd.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #include "qmi-hook.h"
 #include "qmi-sms.h"
+#include "panel-log.h"
 
 #define QMI_REQUEST  0
 #define QMI_RESPONSE 2
@@ -43,6 +45,7 @@ static char apn[64];
 static char rmnet_name[32];
 static char cfg_parent[32];
 static char cfg_user[32];
+static char before_user[160];
 static char sms_dir[256];
 static int mux_id;
 static int cfg_family;
@@ -706,18 +709,6 @@ static void write_resolv(const uint8_t dns[][16], int n)
 		printf("resolv.conf failed\n");
 }
 
-static int same_prefix(const uint8_t *a, const uint8_t *b, int bits)
-{
-	int i;
-
-	for (i = 0; bits > 0; i++, bits -= 8) {
-		uint8_t m = bits >= 8 ? 0xff : (uint8_t)(0xff << (8 - bits));
-		if ((a[i] ^ b[i]) & m)
-			return 0;
-	}
-	return 1;
-}
-
 static int take_ipv6(const uint8_t *buf, int n, int fresh)
 {
 	const uint8_t *p, *end;
@@ -752,13 +743,12 @@ static int take_ipv6(const uint8_t *buf, int n, int fresh)
 		p += ln;
 	}
 	if (!fresh) {
-		/* Holder re-check: only act when the prefix moved. */
+		/* Holder re-check. The carrier can hand out a new address
+		 * inside the same prefix; DNS publishes the whole address. */
 		ifindex = if_nametoindex(rmnet_name);
 		if (!have_addr || !ifindex)
 			return 0;
-		/* The modem makes up a new interface ID on every query; the
-		 * network routes the whole prefix, so only that counts. */
-		if (prefix == cur_prefix && same_prefix(addr, cur_addr, prefix))
+		if (prefix == cur_prefix && memcmp(addr, cur_addr, 16) == 0)
 			return 0;
 		if (!addr_any(cur_addr))
 			addr_del(ifindex, cur_addr, cur_prefix);
@@ -933,6 +923,17 @@ static void event(const char *ind, const char *hook, const char *msg)
 		fprintf(f, " (hook %d)", hc);
 	fprintf(f, "\n");
 	fclose(f);
+	{
+		char line[192];
+
+		if (hc == -2)
+			snprintf(line, sizeof(line), "%s (hook timeout)", msg);
+		else if (hc >= 0)
+			snprintf(line, sizeof(line), "%s (hook %d)", msg, hc);
+		else
+			snprintf(line, sizeof(line), "%s", msg);
+		panel_log("modem", line);
+	}
 }
 
 /* WDS Get Packet Service Status: TLV 0x01 is the connection status
@@ -973,7 +974,7 @@ static int pkt_status(int sock, uint32_t node, uint32_t port, uint16_t txn,
 /* The forked holder keeps the WDS client (the call lives as long as
  * this socket) and watches it: it exits when the network drops the
  * call or the modem stops answering, so ipa-session can dial again,
- * and swaps the rmnet0 address when the network hands out a new prefix.
+ * and swaps the rmnet0 address when the network hands out a new one.
  */
 static void hold_client(int sock, uint32_t node, uint32_t port, uint16_t txn)
 {
@@ -1046,7 +1047,7 @@ static void hold_client(int sock, uint32_t node, uint32_t port, uint16_t txn)
 				     reply, sizeof(reply));
 			if (n > (int)sizeof(struct qmi_hdr) &&
 			    take_ipv6(reply, n, 0) == 1)
-				event("wds", "ip-changed", "new prefix from the network");
+				event("wds", "ip-changed", "new address from the network");
 		}
 		{
 			long tx_ok, rx_ok, ap = link_tx_packets();
@@ -1123,6 +1124,16 @@ static int load_config(void)
 			continue;
 		if (!strcmp(w[0], "user")) {
 			snprintf(cfg_user, sizeof(cfg_user), "%s", w[1]);
+		} else if (!strcmp(w[0], "before-user")) {
+			before_user[0] = 0;
+			for (i = 1; i < n; i++) {
+				size_t len = strlen(before_user);
+				int wr = snprintf(before_user + len,
+						  sizeof(before_user) - len,
+						  "%s%s", len ? " " : "", w[i]);
+				if (wr < 0 || (size_t)wr >= sizeof(before_user) - len)
+					break;
+			}
 		} else if (!strcmp(w[0], "apn")) {
 			if (got) {
 				fprintf(stderr, "modem: only the first apn line is started\n");
@@ -1156,9 +1167,12 @@ static int load_config(void)
 	return 0;
 }
 
-static int become_user(void)
+/* Root until the address is up and the before-user hook has run.
+ * The binary is /bin/modem, owned by root. */
+static int drop_user(void)
 {
 	struct passwd *pw;
+	uid_t uid = geteuid();
 
 	pw = getpwnam(cfg_user);
 	if (!pw || pw->pw_uid == 0)
@@ -1167,14 +1181,45 @@ static int become_user(void)
 	setenv("HOME", pw->pw_dir, 1);
 	setenv("USER", pw->pw_name, 1);
 	setenv("LOGNAME", pw->pw_name, 1);
-	if (geteuid() == pw->pw_uid)
+	if (uid == pw->pw_uid)
 		return 0;
-	if (geteuid() != 0 || initgroups(pw->pw_name, pw->pw_gid) ||
+	if (uid != 0 || initgroups(pw->pw_name, pw->pw_gid) ||
 	    setgid(pw->pw_gid) || setuid(pw->pw_uid)) {
 		fprintf(stderr, "modem: cannot become %s\n", cfg_user);
 		return -1;
 	}
 	return 0;
+}
+
+/* /etc/modem: before-user COMMAND. The call is up, we are still root. */
+static void run_before_user(void)
+{
+	pid_t pid;
+	int st;
+
+	if (!before_user[0])
+		return;
+	if (geteuid() != 0) {
+		printf("before-user skipped, not root\n");
+		return;
+	}
+	printf("before-user: %s\n", before_user);
+	fflush(stdout);
+	pid = fork();
+	if (pid < 0) {
+		printf("before-user fork: %s\n", strerror(errno));
+		return;
+	}
+	if (pid == 0) {
+		execl("/bin/sh", "sh", "-c", before_user, (char *)NULL);
+		_exit(127);
+	}
+	while (waitpid(pid, &st, 0) < 0 && errno == EINTR)
+		;
+	if (WIFEXITED(st))
+		printf("before-user exit %d\n", WEXITSTATUS(st));
+	else
+		printf("before-user did not exit\n");
 }
 
 int main(void)
@@ -1193,8 +1238,12 @@ int main(void)
 	struct ep_info ep;
 
 	setvbuf(stdout, NULL, _IOLBF, 0);
-	if (load_config() || become_user())
+	if (load_config())
 		return 1;
+	if (geteuid() != 0) {
+		fprintf(stderr, "modem: must be started as root\n");
+		return 1;
+	}
 	family = (uint8_t)cfg_family;
 	if (getenv("QMI_AGG"))
 		agg = (uint32_t)strtoul(getenv("QMI_AGG"), NULL, 0);
@@ -1361,6 +1410,9 @@ int main(void)
 			take_ipv6(saved, gn, 1);
 		}
 	}
+	run_before_user();
+	if (drop_user())
+		return 1;
 	hold_client(sock, wds_node, wds_port, txn);
 	return 0;
 }

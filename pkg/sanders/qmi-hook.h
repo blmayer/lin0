@@ -135,9 +135,8 @@ static int qmi_hook(const char *name, const char *msg, int bg)
 		signal(SIGCHLD, SIG_DFL);
 		for (fd = 3; fd < 64; fd++)
 			close(fd);
-		/* qmi-wds6 is root and must become the user. qmi-sms already
-		 * is that user: initgroups/setuid fail then, and the hook
-		 * would exit before it ran. */
+		/* modem drops to the user before the holder. A root
+		 * qmi-sms still has to drop here. */
 		if (geteuid() == 0) {
 			if (initgroups(user, gid) || setgid(gid) || setuid(uid) ||
 			    geteuid() == 0)

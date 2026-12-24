@@ -1,12 +1,9 @@
 /* SMS over QMI WMS (service 5) on QRTR.
  *
- *   tcc -B/lib/tcc -I/include -O2 -o /bin/qmi-sms /src/qmi-sms.c
+ *   tcc -B/lib/tcc -I/include -O2 -o qmi-sms qmi-sms.c
  *   qmi-sms list              print every message on the SIM and modem
  *   qmi-sms fetch DIR         save received messages under DIR/new, then
  *                             delete them from the SIM/modem
- *   qmi-sms watch [DIR]       stay connected and save each message as the
- *                             modem announces it (DIR defaults to
- *                             $XDG_DATA_HOME/sms, i.e. ~/.local/share/sms)
  *   qmi-sms send NUMBER TEXT  send (UTF-8; long texts go in several parts)
  *   qmi-sms routes            show where the modem puts incoming messages
  *   qmi-sms store             route incoming messages to modem storage
@@ -34,6 +31,7 @@
 #include <linux/qrtr.h>
 #include <stdint.h>
 #include <stdio.h>
+#include "panel-log.h"
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -983,17 +981,6 @@ int sms_poll(int timeout_ms)
 	return 0;
 }
 
-static int cmd_watch(int sock, const char *dir)
-{
-	if (sms_arm(sock, dir))
-		return 1;
-	printf("watching, saving to %s/new\n", dir);
-	fflush(stdout);
-	for (;;)
-		if (sms_poll(-1))
-			return 1;
-}
-
 /* ---- sending ----------------------------------------------------- */
 
 static int raw_send(int sock, const uint8_t *pdu, int len)
@@ -1180,8 +1167,16 @@ static int cmd_routes(int sock)
 	cnt = ru16(v);
 	for (i = 0; i < cnt && 2 + (i + 1) * 4 <= ln; i++) {
 		const uint8_t *r = v + 2 + i * 4;
-		printf("type %u class %u -> %s, %s\n", r[0], r[1],
-		       r[2] < 2 ? st[r[2]] : "none", r[3] < 4 ? act[r[3]] : "?");
+		{
+			char line[80];
+
+			snprintf(line, sizeof(line),
+				 "type %u class %u -> %s, %s", r[0], r[1],
+				 r[2] < 2 ? st[r[2]] : "?",
+				 r[3] < 4 ? act[r[3]] : "?");
+			printf("[sms] %s\n", line);
+			panel_log("sms", line);
+		}
 	}
 	return 0;
 }
@@ -1301,7 +1296,7 @@ int main(int argc, char **argv)
 	if (argc >= 2 && !strcmp(argv[1], "selftest"))
 		return selftest();
 	if (argc < 2) {
-		fprintf(stderr, "usage: qmi-sms list | fetch DIR | watch [DIR]"
+		fprintf(stderr, "usage: qmi-sms list | fetch DIR"
 				" | send NUMBER TEXT | routes | store | number\n");
 		return 2;
 	}
@@ -1319,17 +1314,6 @@ int main(int argc, char **argv)
 		rc = cmd_list(sock);
 	else if (!strcmp(argv[1], "fetch") && argc == 3)
 		rc = cmd_fetch(sock, argv[2]);
-	else if (!strcmp(argv[1], "watch") && argc <= 3) {
-		char dir[512];
-		const char *x = getenv("XDG_DATA_HOME"), *h = getenv("HOME");
-		if (argc == 3)
-			snprintf(dir, sizeof(dir), "%s", argv[2]);
-		else if (x && *x)
-			snprintf(dir, sizeof(dir), "%s/sms", x);
-		else
-			snprintf(dir, sizeof(dir), "%s/.local/share/sms", h ? h : ".");
-		rc = cmd_watch(sock, dir);
-	}
 	else if (!strcmp(argv[1], "send") && argc == 4)
 		rc = cmd_send(sock, argv[2], argv[3]);
 	else if (!strcmp(argv[1], "routes"))

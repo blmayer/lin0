@@ -235,66 +235,74 @@ draw() {
 		PREV_IF=
 	fi
 
-	# Messages qmi-sms watch saved and nobody has moved out of new/.
-	SMS=none
-	smsdir=/home/lebenswelt/.local/share/sms/new
-	set -- $smsdir/*
-	if [ -e "$1" ]; then
-		last=$(ls -t $smsdir | head -n 1)
-		from=$(sed -n 's/^From: //p' "$smsdir/$last")
-		SMS="$# new, last from $from"
-	fi
-
-	if [ -d /sys/class/net/usb0 ]; then
-		uop=$(cat /sys/class/net/usb0/operstate 2>/dev/null)
-		uip=$(if_addr usb0 4)
-		USB="$uop"
-		[ -n "$uip" ] && USB="$USB  $uip"
-	else
-		USB="down"
-	fi
-
 	out=/dev/tty0
 	[ -n "$DASH_OUT" ] && out=$DASH_OUT
 	{
 		printf '\033[H\033[J'
-		cat << 'LOGO'
-             _._            
-           e/` '\,.eo-__.   
-          '/.' .|_/e--. '\e 
-    ,;-o-.'|`  //e    e\ |` 
+		# 67 columns, the width of this framebuffer font. One pad
+		# for the whole picture so the lines stay aligned.
+		awk -v cols=67 '
+		BEGIN { max = 0 }
+		{
+			line = $0
+			sub(/[ \t]+$/, "", line)
+			lines[NR] = line
+			if (length(line) > max)
+				max = length(line)
+		}
+		END {
+			pad = int((cols - max) / 2)
+			if (pad < 0)
+				pad = 0
+			for (i = 1; i <= NR; i++)
+				printf "%*s%s\n", pad, "", lines[i]
+		}' << 'LOGO'
+             _._
+           e/` '\,.eo-__.
+          '/.' .|_/e--. '\e
+    ,;-o-.'|`  //e    e\ |`
   ./' ,e0\o   //-o.__. ,. \'
  ./` /' -/e   e\o_/___.  \|'
  e|`/`,o-o\  /v-/e_.  '\. \.
 '/  ._e._, \ //    \`  \e |'
 '|'"/     \.V |    `|' `|'|`
 `|e`|'    | # /    `|.  |`|`
-e|` `    /\- ,\    e|'  '\` 
- '`    _/  / / \     `  `|' 
-   .,wW'^^^//;^-^;^;w_      
+e|` `    /\- ,\    e|'  '\`
+ '`    _/  / / \     `  `|'
+   .,wW'^^^//;^-^;^;w_
 LOGO
 		echo
-		printf '%-8s %s\n' kernel "$(uname -r)"
-		printf '%-8s %s\n' up "$UP"
-		printf '%-8s %s%%   load %s   %s\n' cpu "$CPU" "$LOAD" "$PROCS"
-		printf '%-8s %s / %s MB free\n' mem "$MEMFREE" "$MEMTOTAL"
-		printf '%-8s %s MB free\n' root "$ROOT"
+		printf '%-33s %s\n' "os Lin0" "up $UP"
+		printf '%s\n' "kernel $(uname -r)"
+		printf '%-33s %s\n' "battery ${BAT}% $CHG" "temp cpu ${CPUT}C  gpu ${GPU}C"
+		printf '%-33s %s\n' "cpu ${CPU}%  load $LOAD" "mem ${MEMFREE} / ${MEMTOTAL} MB"
+		printf '%-33s %s\n' "root ${ROOT} MB" "wifi $WIFI"
 		echo
-		printf '%-8s %s%% %s\n' battery "$BAT" "$CHG"
-		printf '%-8s cpu %sC   gpu %sC\n' temp "$CPUT" "$GPU"
-		echo
-		printf '%-8s %s\n' wifi "$WIFI"
 		printf '%-8s %s\n' modem "$MODEM"
 		printf '%-8s %s\n' network "$RADIO"
 		printf '%-8s %s\n' apn "$APN"
 		printf '%-8s %s\n' signal "$SIG"
 		printf '%-8s %s\n' ipv6 "$IPV6"
 		printf '%-8s %s\n' rate "$RATE"
-		printf '%-8s %s\n' sms "$SMS"
-		printf '%-8s %s\n' usb "$USB"
 		echo '-------------------------------------------------------------------'
-		# lebenswelt's programs (servrian and friends), first 20.
-		ps -u lebenswelt -o pid,rss,etime,args 2>/dev/null | head -n 21 | cut -c 1-67
+		# Ten lines, header included, so the log below does not move.
+		ps -u lebenswelt -o pid,rss,etime,args 2>/dev/null | head -n 10 > /tmp/panel-ps
+		n=$(wc -l < /tmp/panel-ps)
+		cat /tmp/panel-ps
+		while [ "$n" -lt 10 ]; do
+			echo
+			n=$((n + 1))
+		done
+		echo '-------------------------------------------------------------------'
+		# Latest lines in the order they were written. Twelve lines,
+		# so the block does not change height.
+		tail -n 12 /var/log/panel.log 2>/dev/null > /tmp/panel-log
+		n=$(wc -l < /tmp/panel-log)
+		cat /tmp/panel-log
+		while [ "$n" -lt 12 ]; do
+			echo
+			n=$((n + 1))
+		done
 	} > "$out"
 }
 

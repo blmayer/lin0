@@ -18,6 +18,7 @@
 #include <sys/time.h>
 #include <time.h>
 #include <unistd.h>
+#include "panel-log.h"
 
 #define NTP_UNIX_DELTA 2208988800u /* 1900-01-01 to 1970-01-01, seconds */
 
@@ -131,11 +132,19 @@ int main(int argc, char **argv)
 			s = tv.tv_sec;
 			strftime(when, sizeof(when), "%Y-%m-%d %H:%M:%S UTC",
 				 gmtime(&s));
-			printf("%s: %s (moved %.3f s)\n", *hosts, when, off / 1e6);
+			{
+				char line[160];
+
+				snprintf(line, sizeof(line), "%s: %s (moved %.3f s)",
+					 *hosts, when, off / 1e6);
+				printf("[sntp] %s\n", line);
+				panel_log("sntp", line);
+			}
 			return 0;
 		}
 		freeaddrinfo(res);
-		fprintf(stderr, "sntp: %s: no answer\n", *hosts);
+		fprintf(stderr, "[sntp] %s: no answer\n", *hosts);
+		panel_log("sntp", "no answer");
 	}
 	return 1;
 }
