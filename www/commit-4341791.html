@@ -1,0 +1,722 @@
+<!DOCTYPE html>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>lin0 4341791</title>
+<meta name="color-scheme" content="light dark">
+<link rel=icon href=data:,>
+<style>pre{width:52ch;margin:2ch auto;white-space:pre-wrap}a{color:#ff00ff}</style>
+<pre>
+<a href=index.html>lin0</a> / <b>commit</b>
+
+<a href=log.html>log</a> | <a href=tree.html>tree</a> | <a href=refs.html>refs</a>
+
+commit 4341791
+parent <a href=commit-2992acf.html>2992acf</a> 
+author Brian Mayer &lt;bleemayer@gmail.com&gt;
+date   2026-12-25T20:48:10-03:00
+
+    sanders: hold the status screen and the data route
+
+    Draw the panel once and update values in place. The log is 22 lines.
+    crond and kernel messages go to the panel log instead of the console.
+    Bring rmnet0 up before installing the default route.
+
+<a href=tree-4341791.html>tree</a>
+
+<b>diff</b>
+
+diff --git a/Makefile b/Makefile
+index 286b127..98ad8a5 100644
+--- a/Makefile
++++ b/Makefile
+@@ -1008,6 +1008,7 @@ endif
+ SANDERS_SRCS := pkg/sanders/qmi-online.c pkg/sanders/qmi-wds6.c pkg/sanders/ifaddr.c \
+ 	pkg/sanders/sntp.c pkg/sanders/portfwd.c pkg/sanders/qmi-sms.c \
+ 	pkg/sanders/qmi-sms.h pkg/sanders/qmi-hook.h pkg/sanders/modem-addr.c \
++	pkg/sanders/panel-log.h pkg/sanders/panel-klog.c \
+ 	pkg/sanders/modem.example
+ 
+ lin0-sanders-root.img: $(SANDERS_ROOT_TAR) pkg/sanders/init \
+diff --git a/pkg/sanders/README.md b/pkg/sanders/README.md
+index 37c860a..4818ae5 100644
+--- a/pkg/sanders/README.md
++++ b/pkg/sanders/README.md
+@@ -38,7 +38,9 @@ battery (`/sys/class/power_supply/qcom-battery`) and charger
+   `10.42.0.2/24`), Dropbear, and the Wi-Fi modules, and starts
+   `ipa-session` 20 s after boot (touch `/etc/no-mobile-data` to keep the
+   modem off). The foreground process is `panel-status`. Do not kill it.
+-- `panel-status` redraws `/dev/tty0` every 5 seconds. Short facts
++- `panel-status` draws `/dev/tty0` once, then updates changing
++  values every second. The log region scrolls when a new line is
++  written. Short facts
+   (battery, uptime, temperatures, Wi-Fi, cpu, memory) share lines.
+   Under that, ten lines of `lebenswelt` processes, then the last
+   lines of `/var/log/panel.log`. Each program appends there as it
+@@ -168,8 +170,7 @@ and `qmi-sms` run as the user from `/etc/modem` and are installed in
+ that user's `~/.local/bin`. Each new message runs the `wms` hook if
+ it exists, and when that exits 0 (or the file is absent) starts
+ `~/.config/qmi/hooks/sms` without waiting, so the next part can be
+-saved while the hook answers. On this phone that
+-hook is `sms-claude`. A text the network delivers twice (same sender,
++saved while the hook answers. A text the network delivers twice (same sender,
+ service centre time, part and text, about a minute apart; the first
+ copy was already deleted) is not saved again, and the hook is not
+ started for it. Store-and-notify is supposed to make the modem
+diff --git a/pkg/sanders/init b/pkg/sanders/init
+index 86db862..5f5fa84 100755
+--- a/pkg/sanders/init
++++ b/pkg/sanders/init
+@@ -158,6 +158,8 @@ if [ -x /bin/sanders-status ]; then
+ fi
+ 
+ dmesg -n 1
++# ignore_loglevel is on the command line; without this, printk still scrolls tty0.
++echo 0 &gt; /sys/module/printk/parameters/ignore_loglevel 2&gt;/dev/null
+ 
+ (
+ 	while true; do
+@@ -179,6 +181,13 @@ fi
+ 
+ # Toybox crond ignores lines that start with @, so @reboot never runs.
+ # lebenswelt's crontab repeats the Pi command once a minute if it is down.
++# crond reports through syslog. /dev/log must exist first, or musl
++# writes those lines on the console and they cover the panel.
++[ -x /bin/panel-klog ] || [ ! -r /src/panel-klog.c ] ||
++	tcc -B/lib/tcc -I/include -O2 -o /bin/panel-klog /src/panel-klog.c
++if [ -x /bin/panel-klog ]; then
++	/bin/panel-klog &gt;&gt;/var/log/panel-klog.log 2&gt;&amp;1 &amp;
++fi
+ crond
+ 
+ # lebenswelt's services (servrian on 2000, dovel on 2525, the SMS
+diff --git a/pkg/sanders/modem-addr.c b/pkg/sanders/modem-addr.c
+index 1b8ea48..462a084 100644
+--- a/pkg/sanders/modem-addr.c
++++ b/pkg/sanders/modem-addr.c
+@@ -259,17 +259,15 @@ static int addr_op(const char *iface, const char *text, int del)
+ 	return 0;
+ }
+ 
+-static int route_add(const char *iface, const char *gwtext)
++/* dst NULL is the default route via gw. Otherwise dst/dst_len is on-link. */
++static int nl_route(unsigned idx, const struct in6_addr *dst, int dst_len,
++		    const struct in6_addr *gw)
+ {
+-	struct in6_addr gw;
+ 	char buf[256];
+ 	struct nlmsghdr *nh;
+ 	struct rtmsg *rt;
+-	int prefix = 128, fd, off, rc;
+-	unsigned idx = if_nametoindex(iface);
++	int oif = (int)idx, fd, off, rc;
+ 
+-	if (!idx || parse_addr(gwtext, &amp;gw, &amp;prefix))
+-		return -1;
+ 	fd = nl_open();
+ 	if (fd &lt; 0)
+ 		return -1;
+@@ -279,13 +277,22 @@ static int route_add(const char *iface, const char *gwtext)
+ 	nh-&gt;nlmsg_flags = NLM_F_REQUEST | NLM_F_ACK | NLM_F_CREATE | NLM_F_REPLACE;
+ 	rt = NLMSG_DATA(nh);
+ 	rt-&gt;rtm_family = AF_INET6;
++	rt-&gt;rtm_dst_len = (unsigned char)dst_len;
+ 	rt-&gt;rtm_table = RT_TABLE_MAIN;
+ 	rt-&gt;rtm_protocol = RTPROT_STATIC;
+ 	rt-&gt;rtm_scope = RT_SCOPE_UNIVERSE;
+ 	rt-&gt;rtm_type = RTN_UNICAST;
+ 	off = NLMSG_LENGTH(sizeof(*rt));
+-	off = nl_put(buf, off, (int)sizeof(buf), RTA_GATEWAY, &amp;gw, 16);
+-	off = nl_put(buf, off, (int)sizeof(buf), RTA_OIF, &amp;idx, 4);
++	if (dst)
++		off = nl_put(buf, off, (int)sizeof(buf), RTA_DST, dst, 16);
++	if (gw)
++		off = nl_put(buf, off, (int)sizeof(buf), RTA_GATEWAY, gw, 16);
++	off = nl_put(buf, off, (int)sizeof(buf), RTA_OIF, &amp;oif, 4);
++	if (off &lt; 0) {
++		close(fd);
++		errno = EMSGSIZE;
++		return -1;
++	}
+ 	nh-&gt;nlmsg_len = (unsigned)off;
+ 	rc = send(fd, buf, (size_t)off, 0);
+ 	if (rc &lt; 0 || nl_ack(fd)) {
+@@ -296,6 +303,25 @@ static int route_add(const char *iface, const char *gwtext)
+ 	return 0;
+ }
+ 
++static int route_add(const char *iface, const char *gwtext)
++{
++	struct in6_addr gw;
++	int prefix = 128;
++	unsigned idx = if_nametoindex(iface);
++	int linklocal;
++
++	if (!idx || parse_addr(gwtext, &amp;gw, &amp;prefix)) {
++		errno = EINVAL;
++		return -1;
++	}
++	/* A global next hop is rejected until it has an on-link route.
++	 * Link-local next hops are accepted with only the device. */
++	linklocal = gw.s6_addr[0] == 0xfe &amp;&amp; (gw.s6_addr[1] &amp; 0xc0) == 0x80;
++	if (!linklocal)
++		nl_route(idx, &amp;gw, 128, NULL);
++	return nl_route(idx, NULL, 0, &amp;gw);
++}
++
+ static int write_dns(int ntok, char **tok)
+ {
+ 	char body[256];
+@@ -390,11 +416,14 @@ static int one_line(int fd, char *line)
+ 	else if (!strcmp(tok[0], "sys") &amp;&amp; n == 4)
+ 		rc = write_sys(tok[1], tok[2], tok[3]);
+ 	{
+-		char line[64];
+-
+-		snprintf(line, sizeof(line), "%s -&gt; %s", tok[0], rc ? "err" : "ok");
+-		fprintf(stderr, "[addr] %s\n", line);
+-		panel_log("addr", line);
++		char msg[96];
++
++		if (rc &amp;&amp; errno)
++			snprintf(msg, sizeof(msg), "%s -&gt; err: %s", tok[0], strerror(errno));
++		else
++			snprintf(msg, sizeof(msg), "%s -&gt; %s", tok[0], rc ? "err" : "ok");
++		fprintf(stderr, "[addr] %s\n", msg);
++		panel_log("addr", msg);
+ 	}
+ 	return reply(fd, rc);
+ }
+diff --git a/pkg/sanders/panel-klog.c b/pkg/sanders/panel-klog.c
+new file mode 100644
+index 0000000..e77e641
+--- /dev/null
++++ b/pkg/sanders/panel-klog.c
+@@ -0,0 +1,174 @@
++/* Kernel printk and syslog, appended to /var/log/panel.log.
++ * musl syslog() writes /dev/console when /dev/log does not exist,
++ * and those lines paint over the status screen.
++ *
++ *   tcc -B/lib/tcc -I/include -O2 -o /bin/panel-klog panel-klog.c
++ */
++#include &lt;errno.h&gt;
++#include &lt;fcntl.h&gt;
++#include &lt;poll.h&gt;
++#include &lt;signal.h&gt;
++#include &lt;stdio.h&gt;
++#include &lt;stdlib.h&gt;
++#include &lt;string.h&gt;
++#include &lt;sys/socket.h&gt;
++#include &lt;sys/stat.h&gt;
++#include &lt;sys/un.h&gt;
++#include &lt;unistd.h&gt;
++#include "panel-log.h"
++
++#define LOG_PATH "/dev/log"
++
++static void silence(void)
++{
++	int fd;
++
++	fd = open("/sys/module/printk/parameters/ignore_loglevel", O_WRONLY);
++	if (fd &gt;= 0) {
++		if (write(fd, "0\n", 2) &lt; 0)
++			;
++		close(fd);
++	}
++	/* console_loglevel 1: only an emergency reaches tty0 */
++	fd = open("/proc/sys/kernel/printk", O_WRONLY);
++	if (fd &gt;= 0) {
++		if (write(fd, "1\n", 2) &lt; 0)
++			;
++		close(fd);
++	}
++}
++
++static void strip(char *s)
++{
++	char *r, *w;
++
++	for (r = w = s; *r; r++) {
++		if (*r &gt;= 32 &amp;&amp; *r != 127)
++			*w++ = *r;
++	}
++	*w = 0;
++}
++
++static int claim(void)
++{
++	FILE *f;
++	int pid = 0;
++
++	f = fopen("/run/panel-klog.pid", "r");
++	if (f) {
++		if (fscanf(f, "%d", &amp;pid) != 1)
++			pid = 0;
++		fclose(f);
++		if (pid &gt; 1 &amp;&amp; kill(pid, 0) == 0)
++			return -1;
++	}
++	f = fopen("/run/panel-klog.pid", "w");
++	if (!f)
++		return -1;
++	fprintf(f, "%d\n", (int)getpid());
++	fclose(f);
++	return 0;
++}
++
++/* /dev/kmsg: "pri,seq,timestamp,flags;message". pri &gt;= 8 is userspace. */
++static void on_kern(char *buf)
++{
++	char *msg;
++	int pri;
++
++	pri = atoi(buf);
++	if (pri &gt;= 8)
++		return;
++	msg = strchr(buf, ';');
++	if (!msg || msg[1] == 0 || msg[1] == ' ')
++		return;
++	msg++;
++	strip(msg);
++	if (msg[0])
++		panel_log("kern", msg);
++}
++
++/* musl: "&lt;pri&gt;Mmm dd hh:mm:ss ident[pid]: message" */
++static void on_sys(char *buf)
++{
++	char *p = buf, *name, *msg, *br;
++
++	strip(buf);
++	if (*p == '&lt;') {
++		p = strchr(p, '&gt;');
++		if (!p)
++			return;
++		p++;
++	}
++	name = (strlen(p) &gt; 16 &amp;&amp; p[3] == ' ' &amp;&amp; p[6] == ' ') ? p + 16 : p;
++	msg = strstr(name, ": ");
++	if (!msg) {
++		if (name[0])
++			panel_log("syslog", name);
++		return;
++	}
++	*msg = 0;
++	msg += 2;
++	br = strchr(name, '[');
++	if (br)
++		*br = 0;
++	if (!name[0])
++		name = "syslog";
++	if (msg[0])
++		panel_log(name, msg);
++}
++
++int main(void)
++{
++	int kfd, sfd, n;
++	struct sockaddr_un sa;
++	struct pollfd pfd[2];
++	char buf[1024];
++
++	signal(SIGHUP, SIG_IGN);
++	if (claim())
++		return 0;
++	silence();
++
++	unlink(LOG_PATH);
++	sfd = socket(AF_UNIX, SOCK_DGRAM, 0);
++	if (sfd &lt; 0)
++		return 1;
++	memset(&amp;sa, 0, sizeof(sa));
++	sa.sun_family = AF_UNIX;
++	snprintf(sa.sun_path, sizeof(sa.sun_path), "%s", LOG_PATH);
++	if (bind(sfd, (void *)&amp;sa, sizeof(sa)) || chmod(LOG_PATH, 0666))
++		return 1;
++
++	kfd = open("/dev/kmsg", O_RDONLY | O_NONBLOCK);
++	if (kfd &gt;= 0)
++		lseek(kfd, 0, SEEK_END);
++
++	pfd[0].fd = sfd;
++	pfd[0].events = POLLIN;
++	pfd[1].fd = kfd;
++	pfd[1].events = POLLIN;
++	for (;;) {
++		n = poll(pfd, kfd &gt;= 0 ? 2 : 1, -1);
++		if (n &lt; 0) {
++			if (errno == EINTR)
++				continue;
++			return 1;
++		}
++		if (pfd[0].revents &amp; POLLIN) {
++			n = (int)recv(sfd, buf, sizeof(buf) - 1, 0);
++			if (n &gt; 0) {
++				buf[n] = 0;
++				on_sys(buf);
++			}
++		}
++		if (kfd &gt;= 0 &amp;&amp; (pfd[1].revents &amp; POLLIN)) {
++			n = (int)read(kfd, buf, sizeof(buf) - 1);
++			if (n &gt; 0) {
++				buf[n] = 0;
++				on_kern(buf);
++			} else if (n &lt; 0 &amp;&amp; errno == EPIPE)
++				continue;
++		}
++	}
++}
+diff --git a/pkg/sanders/panel-status b/pkg/sanders/panel-status
+index c2a8b61..d0d119a 100755
+--- a/pkg/sanders/panel-status
++++ b/pkg/sanders/panel-status
+@@ -1,5 +1,8 @@
+ #!/bin/sh
+-# One screen on /dev/tty0, redrawn every 5 seconds. No top.
++# One screen on /dev/tty0. The picture, the OS, and the kernel are
++# drawn once. Changing values are written over every second. The log
++# is redrawn only in its own rows. A newline, or a glyph in the last
++# column, scrolls this framebuffer, so neither is ever sent.
+ trap '' HUP
+ 
+ pidfile=/run/dashboard.pid
+@@ -14,9 +17,19 @@ if [ "$1" != once ] &amp;&amp; [ -f "$pidfile" ]; then
+ 	fi
+ fi
+ echo $$ &gt; "$pidfile"
++MODE=${1-}
+ 
+ echo 0 &gt; /sys/class/graphics/fb0/blank 2&gt;/dev/null
+-printf '\033[?25l' &gt; /dev/tty0
++# Status text must not reach the console. A single newline scrolls
++# the whole framebuffer.
++if ! exec 2&gt;&gt;/var/log/panel-status.log; then
++	exec 2&gt;&gt;/tmp/panel-status.log
++fi
++# Command line sets ignore_loglevel, so dmesg -n alone still prints
++# every kernel line on tty0 and each one scrolls the screen.
++echo 0 &gt; /sys/module/printk/parameters/ignore_loglevel
++dmesg -n 1
++echo 0 &gt; /sys/class/graphics/fbcon/cursor_blink
+ 
+ PREV_BUSY=0
+ PREV_TOTAL=0
+@@ -26,6 +39,10 @@ PREV_IF=
+ 
+ sample_cpu() {
+ 	set -- $(awk '/^cpu / { print $2, $3, $4, $5, $6, $7, $8, $9 }' /proc/stat)
++	# A bad sample must not abort: this script is what init waits on.
++	case $1 in
++	''|*[!0-9]*) CPU=0; return 0 ;;
++	esac
+ 	BUSY=$(($1 + $2 + $3 + $6 + $7 + $8))
+ 	PREV_TOTAL_NOW=$((BUSY + $4 + $5))
+ 	if [ "$PREV_TOTAL" -gt 0 ]; then
+@@ -56,10 +73,13 @@ if_addr() {
+ 	fi
+ }
+ 
+-draw() {
++collect() {
+ 	sample_cpu
+ 	set -- $(cut -d. -f1 /proc/uptime)
+ 	sec=$1
++	case $sec in
++	''|*[!0-9]*) sec=0 ;;
++	esac
+ 	UP="$((sec / 3600))h $(((sec % 3600) / 60))m $((sec % 60))s"
+ 	LOAD=$(cut -d' ' -f1 /proc/loadavg)
+ 	PROCS=$(cut -d' ' -f4 /proc/loadavg)
+@@ -91,6 +111,9 @@ draw() {
+ 		[ -r "$z/temp" ] || continue
+ 		typ=$(cat "$z/type" 2&gt;/dev/null)
+ 		val=$(cat "$z/temp" 2&gt;/dev/null)
++		case $val in
++		''|*[!0-9]*) continue ;;
++		esac
+ 		case $typ in
+ 		cpu*)
+ 			[ "$val" -gt "$TMAX" ] &amp;&amp; TMAX=$val
+@@ -217,9 +240,11 @@ draw() {
+ 		[ -n "$IPV6" ] || IPV6=-
+ 		rx=$(cat /sys/class/net/$MIF/statistics/rx_bytes 2&gt;/dev/null)
+ 		tx=$(cat /sys/class/net/$MIF/statistics/tx_bytes 2&gt;/dev/null)
++		case $rx in *[!0-9]*|'') rx= ;; esac
++		case $tx in *[!0-9]*|'') tx= ;; esac
+ 		if [ -n "$rx" ] &amp;&amp; [ -n "$tx" ] &amp;&amp; [ "$PREV_IF" = "$MIF" ] &amp;&amp; [ -n "$PREV_RX" ]; then
+-			dr=$(( (rx - PREV_RX) / 5 ))
+-			dx=$(( (tx - PREV_TX) / 5 ))
++			dr=$((rx - PREV_RX))
++			dx=$((tx - PREV_TX))
+ 			if [ "$dr" -ge 1024 ] || [ "$dx" -ge 1024 ]; then
+ 				RATE="rx $((dr / 1024)) KB/s  tx $((dx / 1024)) KB/s"
+ 			else
+@@ -235,17 +260,93 @@ draw() {
+ 		PREV_IF=
+ 	fi
+ 
+-	out=/dev/tty0
+-	[ -n "$DASH_OUT" ] &amp;&amp; out=$DASH_OUT
++}
++
++# Rows after the 13-line picture and the blank under it.
++R_UP=15
++R_KERN=16
++R_BAT=17
++R_CPU=18
++R_ROOT=19
++R_MOD=21
++R_NET=22
++R_APN=23
++R_SIG=24
++R_IP=25
++R_RATE=26
++R_RULE=27
++R_PS=28
++R_LOG=39
++LOGN=22
++
++# TER16x32 on 1080x1920 is 67x60. vcsa is the live size.
++ROWS=60
++COLS=67
++if [ -r /dev/vcsa0 ]; then
++	set -- $(od -An -tu1 -N2 /dev/vcsa0 2&gt;/dev/null)
++fi
++if [ "$1" -gt 0 ] 2&gt;/dev/null &amp;&amp; [ "$2" -gt 1 ] 2&gt;/dev/null; then
++	ROWS=$1
++	COLS=$2
++else
++	set -- $(stty size &lt; /dev/tty0 2&gt;/dev/null)
++	if [ "$1" -gt 0 ] 2&gt;/dev/null &amp;&amp; [ "$2" -gt 1 ] 2&gt;/dev/null; then
++		ROWS=$1
++		COLS=$2
++	fi
++fi
++# The last column arms console wrap. The next glyph then line-feeds,
++# and a line-feed on the bottom row scrolls every row above the log.
++# shortcut: width is bytes. A wide glyph can still wrap; these logs are ASCII.
++MAXC=$((COLS - 1))
++if [ $((R_LOG + LOGN - 1)) -gt "$ROWS" ]; then
++	LOGN=$((ROWS - R_LOG + 1))
++fi
++[ "$LOGN" -lt 1 ] &amp;&amp; LOGN=1
++
++OUT=/dev/tty0
++[ -n "${DASH_OUT:-}" ] &amp;&amp; OUT=$DASH_OUT
++KERNEL=$(uname -r)
++LOG_SEEN=0
++
++# put ROW TEXT [COL]. Clears the rest of that row. Text stops before
++# the last column and at the first control character.
++put() {
++	row=$1
++	text=$2
++	col=${3:-1}
++	[ "$row" -gt "$ROWS" ] &amp;&amp; return 0
++	[ "$col" -lt 1 ] &amp;&amp; col=1
++	room=$((MAXC - col + 1))
++	[ "$room" -lt 1 ] &amp;&amp; return 0
++	text=${text%%[$'\n\r\033']*}
++	text=${text:0:$room}
++	printf '\033[%s;%sH\033[K%s' "$row" "$col" "$text"
++}
++
++put_if() {
++	f=/tmp/panel-row-$1
++	old=
++	[ -f "$f" ] &amp;&amp; old=$(cat "$f")
++	if [ "$old" != "$2" ]; then
++		put "$1" "$2"
++		printf '%s' "$2" &gt; "$f"
++	fi
++}
++
++paint() {
++	rm -f /tmp/panel-row-*
++	: &gt; /tmp/panel-win
++	LOG_SEEN=0
++	rule=$(awk -v n="$MAXC" 'BEGIN { for (i = 0; i &lt; n; i++) printf "-" }')
+ 	{
+-		printf '\033[H\033[J'
+-		# 67 columns, the width of this framebuffer font. One pad
+-		# for the whole picture so the lines stay aligned.
+-		awk -v cols=67 '
++		printf '\033[H\033[J\033[?25l'
++		awk -v cols="$MAXC" '
+ 		BEGIN { max = 0 }
+ 		{
+ 			line = $0
+ 			sub(/[ \t]+$/, "", line)
++			gsub(/[\001-\037\177]/, "", line)
+ 			lines[NR] = line
+ 			if (length(line) &gt; max)
+ 				max = length(line)
+@@ -254,8 +355,12 @@ draw() {
+ 			pad = int((cols - max) / 2)
+ 			if (pad &lt; 0)
+ 				pad = 0
+-			for (i = 1; i &lt;= NR; i++)
+-				printf "%*s%s\n", pad, "", lines[i]
++			for (i = 1; i &lt;= NR; i++) {
++				s = sprintf("%*s%s", pad, "", lines[i])
++				if (length(s) &gt; cols)
++					s = substr(s, 1, cols)
++				printf "\033[%d;1H%s", i, s
++			}
+ 		}' &lt;&lt; 'LOGO'
+              _._
+            e/` '\,.eo-__.
+@@ -271,46 +376,103 @@ e|` `    /\- ,\    e|'  '\`
+  '`    _/  / / \     `  `|'
+    .,wW'^^^//;^-^;^;w_
+ LOGO
+-		echo
+-		printf '%-33s %s\n' "os Lin0" "up $UP"
+-		printf '%s\n' "kernel $(uname -r)"
+-		printf '%-33s %s\n' "battery ${BAT}% $CHG" "temp cpu ${CPUT}C  gpu ${GPU}C"
+-		printf '%-33s %s\n' "cpu ${CPU}%  load $LOAD" "mem ${MEMFREE} / ${MEMTOTAL} MB"
+-		printf '%-33s %s\n' "root ${ROOT} MB" "wifi $WIFI"
+-		echo
+-		printf '%-8s %s\n' modem "$MODEM"
+-		printf '%-8s %s\n' network "$RADIO"
+-		printf '%-8s %s\n' apn "$APN"
+-		printf '%-8s %s\n' signal "$SIG"
+-		printf '%-8s %s\n' ipv6 "$IPV6"
+-		printf '%-8s %s\n' rate "$RATE"
+-		echo '-------------------------------------------------------------------'
+-		# Ten lines, header included, so the log below does not move.
+-		ps -u lebenswelt -o pid,rss,etime,args 2&gt;/dev/null | head -n 10 &gt; /tmp/panel-ps
+-		n=$(wc -l &lt; /tmp/panel-ps)
+-		cat /tmp/panel-ps
+-		while [ "$n" -lt 10 ]; do
+-			echo
+-			n=$((n + 1))
++		put "$R_UP" "os Lin0"
++		put "$R_KERN" "kernel $KERNEL"
++		put "$R_RULE" "$rule"
++		put "$((R_PS + 10))" "$rule"
++		i=0
++		while [ "$i" -lt "$LOGN" ]; do
++			put "$((R_LOG + i))" ""
++			i=$((i + 1))
+ 		done
+-		echo '-------------------------------------------------------------------'
+-		# Latest lines in the order they were written. Twelve lines,
+-		# so the block does not change height.
+-		tail -n 12 /var/log/panel.log 2&gt;/dev/null &gt; /tmp/panel-log
+-		n=$(wc -l &lt; /tmp/panel-log)
+-		cat /tmp/panel-log
+-		while [ "$n" -lt 12 ]; do
+-			echo
+-			n=$((n + 1))
++		log_follow
++		# Row 20 is blank. A console write starts at the cursor,
++		# so leave it off the logo.
++		printf '\033[20;1H'
++	} &gt; "$OUT"
++}
++
++refresh() {
++	collect
++	{
++		put "$R_UP" "up $UP" 34
++		put_if "$R_BAT" "$(printf '%-33s %s' "battery ${BAT}% $CHG" "temp cpu ${CPUT}C  gpu ${GPU}C")"
++		put_if "$R_CPU" "$(printf '%-33s %s' "cpu ${CPU}%  load $LOAD  $PROCS" "mem ${MEMFREE} / ${MEMTOTAL} MB")"
++		put_if "$R_ROOT" "$(printf '%-33s %s' "root ${ROOT} MB" "wifi $WIFI")"
++		put_if "$R_MOD" "$(printf '%-8s %s' modem "$MODEM")"
++		put_if "$R_NET" "$(printf '%-8s %s' network "$RADIO")"
++		put_if "$R_APN" "$(printf '%-8s %s' apn "$APN")"
++		put_if "$R_SIG" "$(printf '%-8s %s' signal "$SIG")"
++		put_if "$R_IP" "$(printf '%-8s %s' ipv6 "$IPV6")"
++		put_if "$R_RATE" "$(printf '%-8s %s' rate "$RATE")"
++		ps -u lebenswelt -o pid,rss,etime,args 2&gt;/dev/null | head -n 10 &gt; /tmp/panel-ps
++		i=0
++		while IFS= read -r line; do
++			put_if "$((R_PS + i))" "$line"
++			i=$((i + 1))
++			[ "$i" -ge 10 ] &amp;&amp; break
++		done &lt; /tmp/panel-ps
++		while [ "$i" -lt 10 ]; do
++			put_if "$((R_PS + i))" ""
++			i=$((i + 1))
+ 		done
+-	} &gt; "$out"
++		log_follow
++		printf '\033[20;1H'
++	} &gt; "$OUT"
+ }
+ 
+-draw
+-if [ "$1" = once ]; then
++# New lines move up inside the log rows only. Long lines are split
++# here, into the window file. The console only receives short rows.
++log_follow() {
++	[ -r /var/log/panel.log ] || return 0
++	now=$(wc -l &lt; /var/log/panel.log)
++	now=$((now + 0))
++	if [ "$now" -lt "$LOG_SEEN" ]; then
++		LOG_SEEN=0
++		: &gt; /tmp/panel-win
++	fi
++	[ "$now" -le "$LOG_SEEN" ] &amp;&amp; return 0
++	start=$((LOG_SEEN + 1))
++	if [ "$LOG_SEEN" -eq 0 ] &amp;&amp; [ "$now" -gt "$LOGN" ]; then
++		start=$((now - LOGN + 1))
++	fi
++	tail -n +"$start" /var/log/panel.log | awk -v w="$MAXC" '
++		{
++			gsub(/[\001-\037\177]/, "")
++			s = $0
++			if (length(s) == 0) {
++				print ""
++				next
++			}
++			while (length(s) &gt; w) {
++				print substr(s, 1, w)
++				s = substr(s, w + 1)
++			}
++			print s
++		}
++	' &gt;&gt; /tmp/panel-win
++	LOG_SEEN=$now
++	tail -n "$LOGN" /tmp/panel-win &gt; /tmp/panel-win.new
++	mv /tmp/panel-win.new /tmp/panel-win
++	i=0
++	while IFS= read -r line; do
++		put $((R_LOG + i)) "$line"
++		i=$((i + 1))
++		[ "$i" -ge "$LOGN" ] &amp;&amp; break
++	done &lt; /tmp/panel-win
++	while [ "$i" -lt "$LOGN" ]; do
++		put $((R_LOG + i)) ""
++		i=$((i + 1))
++	done
++}
++
++paint
++refresh
++if [ "$MODE" = once ]; then
+ 	exit 0
+ fi
+ while true; do
+-	sleep 5
+-	draw
++	sleep 1
++	refresh
+ done
++
+diff --git a/pkg/sanders/qmi-wds6.c b/pkg/sanders/qmi-wds6.c
+index 21e1994..8025bf8 100644
+--- a/pkg/sanders/qmi-wds6.c
++++ b/pkg/sanders/qmi-wds6.c
+@@ -750,6 +750,9 @@ static int take_ipv6(const uint8_t *buf, int n, int fresh)
+ 			return 0;
+ 		if (prefix == cur_prefix &amp;&amp; memcmp(addr, cur_addr, 16) == 0)
+ 			return 0;
++		/* The kernel rejects the default route while the device is down. */
++		link_up(cfg_parent);
++		link_up(rmnet_name);
+ 		if (!addr_any(cur_addr))
+ 			addr_del(ifindex, cur_addr, cur_prefix);
+ 		addr_add(ifindex, addr, prefix);
+</pre>
