@@ -259,17 +259,15 @@ static int addr_op(const char *iface, const char *text, int del)
 	return 0;
 }
 
-static int route_add(const char *iface, const char *gwtext)
+/* dst NULL is the default route via gw. Otherwise dst/dst_len is on-link. */
+static int nl_route(unsigned idx, const struct in6_addr *dst, int dst_len,
+		    const struct in6_addr *gw)
 {
-	struct in6_addr gw;
 	char buf[256];
 	struct nlmsghdr *nh;
 	struct rtmsg *rt;
-	int prefix = 128, fd, off, rc;
-	unsigned idx = if_nametoindex(iface);
+	int oif = (int)idx, fd, off, rc;
 
-	if (!idx || parse_addr(gwtext, &gw, &prefix))
-		return -1;
 	fd = nl_open();
 	if (fd < 0)
 		return -1;
@@ -279,13 +277,22 @@ static int route_add(const char *iface, const char *gwtext)
 	nh->nlmsg_flags = NLM_F_REQUEST | NLM_F_ACK | NLM_F_CREATE | NLM_F_REPLACE;
 	rt = NLMSG_DATA(nh);
 	rt->rtm_family = AF_INET6;
+	rt->rtm_dst_len = (unsigned char)dst_len;
 	rt->rtm_table = RT_TABLE_MAIN;
 	rt->rtm_protocol = RTPROT_STATIC;
 	rt->rtm_scope = RT_SCOPE_UNIVERSE;
 	rt->rtm_type = RTN_UNICAST;
 	off = NLMSG_LENGTH(sizeof(*rt));
-	off = nl_put(buf, off, (int)sizeof(buf), RTA_GATEWAY, &gw, 16);
-	off = nl_put(buf, off, (int)sizeof(buf), RTA_OIF, &idx, 4);
+	if (dst)
+		off = nl_put(buf, off, (int)sizeof(buf), RTA_DST, dst, 16);
+	if (gw)
+		off = nl_put(buf, off, (int)sizeof(buf), RTA_GATEWAY, gw, 16);
+	off = nl_put(buf, off, (int)sizeof(buf), RTA_OIF, &oif, 4);
+	if (off < 0) {
+		close(fd);
+		errno = EMSGSIZE;
+		return -1;
+	}
 	nh->nlmsg_len = (unsigned)off;
 	rc = send(fd, buf, (size_t)off, 0);
 	if (rc < 0 || nl_ack(fd)) {
@@ -294,6 +301,25 @@ static int route_add(const char *iface, const char *gwtext)
 	}
 	close(fd);
 	return 0;
+}
+
+static int route_add(const char *iface, const char *gwtext)
+{
+	struct in6_addr gw;
+	int prefix = 128;
+	unsigned idx = if_nametoindex(iface);
+	int linklocal;
+
+	if (!idx || parse_addr(gwtext, &gw, &prefix)) {
+		errno = EINVAL;
+		return -1;
+	}
+	/* A global next hop is rejected until it has an on-link route.
+	 * Link-local next hops are accepted with only the device. */
+	linklocal = gw.s6_addr[0] == 0xfe && (gw.s6_addr[1] & 0xc0) == 0x80;
+	if (!linklocal)
+		nl_route(idx, &gw, 128, NULL);
+	return nl_route(idx, NULL, 0, &gw);
 }
 
 static int write_dns(int ntok, char **tok)
@@ -390,11 +416,14 @@ static int one_line(int fd, char *line)
 	else if (!strcmp(tok[0], "sys") && n == 4)
 		rc = write_sys(tok[1], tok[2], tok[3]);
 	{
-		char line[64];
+		char msg[96];
 
-		snprintf(line, sizeof(line), "%s -> %s", tok[0], rc ? "err" : "ok");
-		fprintf(stderr, "[addr] %s\n", line);
-		panel_log("addr", line);
+		if (rc && errno)
+			snprintf(msg, sizeof(msg), "%s -> err: %s", tok[0], strerror(errno));
+		else
+			snprintf(msg, sizeof(msg), "%s -> %s", tok[0], rc ? "err" : "ok");
+		fprintf(stderr, "[addr] %s\n", msg);
+		panel_log("addr", msg);
 	}
 	return reply(fd, rc);
 }

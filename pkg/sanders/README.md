@@ -38,7 +38,9 @@ battery (`/sys/class/power_supply/qcom-battery`) and charger
   `10.42.0.2/24`), Dropbear, and the Wi-Fi modules, and starts
   `ipa-session` 20 s after boot (touch `/etc/no-mobile-data` to keep the
   modem off). The foreground process is `panel-status`. Do not kill it.
-- `panel-status` redraws `/dev/tty0` every 5 seconds. Short facts
+- `panel-status` draws `/dev/tty0` once, then updates changing
+  values every second. The log region scrolls when a new line is
+  written. Short facts
   (battery, uptime, temperatures, Wi-Fi, cpu, memory) share lines.
   Under that, ten lines of `lebenswelt` processes, then the last
   lines of `/var/log/panel.log`. Each program appends there as it
@@ -168,8 +170,7 @@ and `qmi-sms` run as the user from `/etc/modem` and are installed in
 that user's `~/.local/bin`. Each new message runs the `wms` hook if
 it exists, and when that exits 0 (or the file is absent) starts
 `~/.config/qmi/hooks/sms` without waiting, so the next part can be
-saved while the hook answers. On this phone that
-hook is `sms-claude`. A text the network delivers twice (same sender,
+saved while the hook answers. A text the network delivers twice (same sender,
 service centre time, part and text, about a minute apart; the first
 copy was already deleted) is not saved again, and the hook is not
 started for it. Store-and-notify is supposed to make the modem

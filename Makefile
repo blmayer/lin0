@@ -1008,6 +1008,7 @@ endif
 SANDERS_SRCS := pkg/sanders/qmi-online.c pkg/sanders/qmi-wds6.c pkg/sanders/ifaddr.c \
 	pkg/sanders/sntp.c pkg/sanders/portfwd.c pkg/sanders/qmi-sms.c \
 	pkg/sanders/qmi-sms.h pkg/sanders/qmi-hook.h pkg/sanders/modem-addr.c \
+	pkg/sanders/panel-log.h pkg/sanders/panel-klog.c \
 	pkg/sanders/modem.example
 
 lin0-sanders-root.img: $(SANDERS_ROOT_TAR) pkg/sanders/init \

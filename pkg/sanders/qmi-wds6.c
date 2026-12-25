@@ -750,6 +750,9 @@ static int take_ipv6(const uint8_t *buf, int n, int fresh)
 			return 0;
 		if (prefix == cur_prefix && memcmp(addr, cur_addr, 16) == 0)
 			return 0;
+		/* The kernel rejects the default route while the device is down. */
+		link_up(cfg_parent);
+		link_up(rmnet_name);
 		if (!addr_any(cur_addr))
 			addr_del(ifindex, cur_addr, cur_prefix);
 		addr_add(ifindex, addr, prefix);

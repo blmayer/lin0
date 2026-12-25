@@ -158,6 +158,8 @@ if [ -x /bin/sanders-status ]; then
 fi
 
 dmesg -n 1
+# ignore_loglevel is on the command line; without this, printk still scrolls tty0.
+echo 0 > /sys/module/printk/parameters/ignore_loglevel 2>/dev/null
 
 (
 	while true; do
@@ -179,6 +181,13 @@ fi
 
 # Toybox crond ignores lines that start with @, so @reboot never runs.
 # lebenswelt's crontab repeats the Pi command once a minute if it is down.
+# crond reports through syslog. /dev/log must exist first, or musl
+# writes those lines on the console and they cover the panel.
+[ -x /bin/panel-klog ] || [ ! -r /src/panel-klog.c ] ||
+	tcc -B/lib/tcc -I/include -O2 -o /bin/panel-klog /src/panel-klog.c
+if [ -x /bin/panel-klog ]; then
+	/bin/panel-klog >>/var/log/panel-klog.log 2>&1 &
+fi
 crond
 
 # lebenswelt's services (servrian on 2000, dovel on 2525, the SMS

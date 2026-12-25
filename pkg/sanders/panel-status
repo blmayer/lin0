@@ -1,5 +1,8 @@
 #!/bin/sh
-# One screen on /dev/tty0, redrawn every 5 seconds. No top.
+# One screen on /dev/tty0. The picture, the OS, and the kernel are
+# drawn once. Changing values are written over every second. The log
+# is redrawn only in its own rows. A newline, or a glyph in the last
+# column, scrolls this framebuffer, so neither is ever sent.
 trap '' HUP
 
 pidfile=/run/dashboard.pid
@@ -14,9 +17,19 @@ if [ "$1" != once ] && [ -f "$pidfile" ]; then
 	fi
 fi
 echo $$ > "$pidfile"
+MODE=${1-}
 
 echo 0 > /sys/class/graphics/fb0/blank 2>/dev/null
-printf '\033[?25l' > /dev/tty0
+# Status text must not reach the console. A single newline scrolls
+# the whole framebuffer.
+if ! exec 2>>/var/log/panel-status.log; then
+	exec 2>>/tmp/panel-status.log
+fi
+# Command line sets ignore_loglevel, so dmesg -n alone still prints
+# every kernel line on tty0 and each one scrolls the screen.
+echo 0 > /sys/module/printk/parameters/ignore_loglevel
+dmesg -n 1
+echo 0 > /sys/class/graphics/fbcon/cursor_blink
 
 PREV_BUSY=0
 PREV_TOTAL=0
@@ -26,6 +39,10 @@ PREV_IF=
 
 sample_cpu() {
 	set -- $(awk '/^cpu / { print $2, $3, $4, $5, $6, $7, $8, $9 }' /proc/stat)
+	# A bad sample must not abort: this script is what init waits on.
+	case $1 in
+	''|*[!0-9]*) CPU=0; return 0 ;;
+	esac
 	BUSY=$(($1 + $2 + $3 + $6 + $7 + $8))
 	PREV_TOTAL_NOW=$((BUSY + $4 + $5))
 	if [ "$PREV_TOTAL" -gt 0 ]; then
@@ -56,10 +73,13 @@ if_addr() {
 	fi
 }
 
-draw() {
+collect() {
 	sample_cpu
 	set -- $(cut -d. -f1 /proc/uptime)
 	sec=$1
+	case $sec in
+	''|*[!0-9]*) sec=0 ;;
+	esac
 	UP="$((sec / 3600))h $(((sec % 3600) / 60))m $((sec % 60))s"
 	LOAD=$(cut -d' ' -f1 /proc/loadavg)
 	PROCS=$(cut -d' ' -f4 /proc/loadavg)
@@ -91,6 +111,9 @@ draw() {
 		[ -r "$z/temp" ] || continue
 		typ=$(cat "$z/type" 2>/dev/null)
 		val=$(cat "$z/temp" 2>/dev/null)
+		case $val in
+		''|*[!0-9]*) continue ;;
+		esac
 		case $typ in
 		cpu*)
 			[ "$val" -gt "$TMAX" ] && TMAX=$val
@@ -217,9 +240,11 @@ draw() {
 		[ -n "$IPV6" ] || IPV6=-
 		rx=$(cat /sys/class/net/$MIF/statistics/rx_bytes 2>/dev/null)
 		tx=$(cat /sys/class/net/$MIF/statistics/tx_bytes 2>/dev/null)
+		case $rx in *[!0-9]*|'') rx= ;; esac
+		case $tx in *[!0-9]*|'') tx= ;; esac
 		if [ -n "$rx" ] && [ -n "$tx" ] && [ "$PREV_IF" = "$MIF" ] && [ -n "$PREV_RX" ]; then
-			dr=$(( (rx - PREV_RX) / 5 ))
-			dx=$(( (tx - PREV_TX) / 5 ))
+			dr=$((rx - PREV_RX))
+			dx=$((tx - PREV_TX))
 			if [ "$dr" -ge 1024 ] || [ "$dx" -ge 1024 ]; then
 				RATE="rx $((dr / 1024)) KB/s  tx $((dx / 1024)) KB/s"
 			else
@@ -235,17 +260,93 @@ draw() {
 		PREV_IF=
 	fi
 
-	out=/dev/tty0
-	[ -n "$DASH_OUT" ] && out=$DASH_OUT
+}
+
+# Rows after the 13-line picture and the blank under it.
+R_UP=15
+R_KERN=16
+R_BAT=17
+R_CPU=18
+R_ROOT=19
+R_MOD=21
+R_NET=22
+R_APN=23
+R_SIG=24
+R_IP=25
+R_RATE=26
+R_RULE=27
+R_PS=28
+R_LOG=39
+LOGN=22
+
+# TER16x32 on 1080x1920 is 67x60. vcsa is the live size.
+ROWS=60
+COLS=67
+if [ -r /dev/vcsa0 ]; then
+	set -- $(od -An -tu1 -N2 /dev/vcsa0 2>/dev/null)
+fi
+if [ "$1" -gt 0 ] 2>/dev/null && [ "$2" -gt 1 ] 2>/dev/null; then
+	ROWS=$1
+	COLS=$2
+else
+	set -- $(stty size < /dev/tty0 2>/dev/null)
+	if [ "$1" -gt 0 ] 2>/dev/null && [ "$2" -gt 1 ] 2>/dev/null; then
+		ROWS=$1
+		COLS=$2
+	fi
+fi
+# The last column arms console wrap. The next glyph then line-feeds,
+# and a line-feed on the bottom row scrolls every row above the log.
+# shortcut: width is bytes. A wide glyph can still wrap; these logs are ASCII.
+MAXC=$((COLS - 1))
+if [ $((R_LOG + LOGN - 1)) -gt "$ROWS" ]; then
+	LOGN=$((ROWS - R_LOG + 1))
+fi
+[ "$LOGN" -lt 1 ] && LOGN=1
+
+OUT=/dev/tty0
+[ -n "${DASH_OUT:-}" ] && OUT=$DASH_OUT
+KERNEL=$(uname -r)
+LOG_SEEN=0
+
+# put ROW TEXT [COL]. Clears the rest of that row. Text stops before
+# the last column and at the first control character.
+put() {
+	row=$1
+	text=$2
+	col=${3:-1}
+	[ "$row" -gt "$ROWS" ] && return 0
+	[ "$col" -lt 1 ] && col=1
+	room=$((MAXC - col + 1))
+	[ "$room" -lt 1 ] && return 0
+	text=${text%%[$'\n\r\033']*}
+	text=${text:0:$room}
+	printf '\033[%s;%sH\033[K%s' "$row" "$col" "$text"
+}
+
+put_if() {
+	f=/tmp/panel-row-$1
+	old=
+	[ -f "$f" ] && old=$(cat "$f")
+	if [ "$old" != "$2" ]; then
+		put "$1" "$2"
+		printf '%s' "$2" > "$f"
+	fi
+}
+
+paint() {
+	rm -f /tmp/panel-row-*
+	: > /tmp/panel-win
+	LOG_SEEN=0
+	rule=$(awk -v n="$MAXC" 'BEGIN { for (i = 0; i < n; i++) printf "-" }')
 	{
-		printf '\033[H\033[J'
-		# 67 columns, the width of this framebuffer font. One pad
-		# for the whole picture so the lines stay aligned.
-		awk -v cols=67 '
+		printf '\033[H\033[J\033[?25l'
+		awk -v cols="$MAXC" '
 		BEGIN { max = 0 }
 		{
 			line = $0
 			sub(/[ \t]+$/, "", line)
+			gsub(/[\001-\037\177]/, "", line)
 			lines[NR] = line
 			if (length(line) > max)
 				max = length(line)
@@ -254,8 +355,12 @@ draw() {
 			pad = int((cols - max) / 2)
 			if (pad < 0)
 				pad = 0
-			for (i = 1; i <= NR; i++)
-				printf "%*s%s\n", pad, "", lines[i]
+			for (i = 1; i <= NR; i++) {
+				s = sprintf("%*s%s", pad, "", lines[i])
+				if (length(s) > cols)
+					s = substr(s, 1, cols)
+				printf "\033[%d;1H%s", i, s
+			}
 		}' << 'LOGO'
              _._
            e/` '\,.eo-__.
@@ -271,46 +376,103 @@ e|` `    /\- ,\    e|'  '\`
  '`    _/  / / \     `  `|'
    .,wW'^^^//;^-^;^;w_
 LOGO
-		echo
-		printf '%-33s %s\n' "os Lin0" "up $UP"
-		printf '%s\n' "kernel $(uname -r)"
-		printf '%-33s %s\n' "battery ${BAT}% $CHG" "temp cpu ${CPUT}C  gpu ${GPU}C"
-		printf '%-33s %s\n' "cpu ${CPU}%  load $LOAD" "mem ${MEMFREE} / ${MEMTOTAL} MB"
-		printf '%-33s %s\n' "root ${ROOT} MB" "wifi $WIFI"
-		echo
-		printf '%-8s %s\n' modem "$MODEM"
-		printf '%-8s %s\n' network "$RADIO"
-		printf '%-8s %s\n' apn "$APN"
-		printf '%-8s %s\n' signal "$SIG"
-		printf '%-8s %s\n' ipv6 "$IPV6"
-		printf '%-8s %s\n' rate "$RATE"
-		echo '-------------------------------------------------------------------'
-		# Ten lines, header included, so the log below does not move.
-		ps -u lebenswelt -o pid,rss,etime,args 2>/dev/null | head -n 10 > /tmp/panel-ps
-		n=$(wc -l < /tmp/panel-ps)
-		cat /tmp/panel-ps
-		while [ "$n" -lt 10 ]; do
-			echo
-			n=$((n + 1))
+		put "$R_UP" "os Lin0"
+		put "$R_KERN" "kernel $KERNEL"
+		put "$R_RULE" "$rule"
+		put "$((R_PS + 10))" "$rule"
+		i=0
+		while [ "$i" -lt "$LOGN" ]; do
+			put "$((R_LOG + i))" ""
+			i=$((i + 1))
 		done
-		echo '-------------------------------------------------------------------'
-		# Latest lines in the order they were written. Twelve lines,
-		# so the block does not change height.
-		tail -n 12 /var/log/panel.log 2>/dev/null > /tmp/panel-log
-		n=$(wc -l < /tmp/panel-log)
-		cat /tmp/panel-log
-		while [ "$n" -lt 12 ]; do
-			echo
-			n=$((n + 1))
-		done
-	} > "$out"
+		log_follow
+		# Row 20 is blank. A console write starts at the cursor,
+		# so leave it off the logo.
+		printf '\033[20;1H'
+	} > "$OUT"
 }
 
-draw
-if [ "$1" = once ]; then
+refresh() {
+	collect
+	{
+		put "$R_UP" "up $UP" 34
+		put_if "$R_BAT" "$(printf '%-33s %s' "battery ${BAT}% $CHG" "temp cpu ${CPUT}C  gpu ${GPU}C")"
+		put_if "$R_CPU" "$(printf '%-33s %s' "cpu ${CPU}%  load $LOAD  $PROCS" "mem ${MEMFREE} / ${MEMTOTAL} MB")"
+		put_if "$R_ROOT" "$(printf '%-33s %s' "root ${ROOT} MB" "wifi $WIFI")"
+		put_if "$R_MOD" "$(printf '%-8s %s' modem "$MODEM")"
+		put_if "$R_NET" "$(printf '%-8s %s' network "$RADIO")"
+		put_if "$R_APN" "$(printf '%-8s %s' apn "$APN")"
+		put_if "$R_SIG" "$(printf '%-8s %s' signal "$SIG")"
+		put_if "$R_IP" "$(printf '%-8s %s' ipv6 "$IPV6")"
+		put_if "$R_RATE" "$(printf '%-8s %s' rate "$RATE")"
+		ps -u lebenswelt -o pid,rss,etime,args 2>/dev/null | head -n 10 > /tmp/panel-ps
+		i=0
+		while IFS= read -r line; do
+			put_if "$((R_PS + i))" "$line"
+			i=$((i + 1))
+			[ "$i" -ge 10 ] && break
+		done < /tmp/panel-ps
+		while [ "$i" -lt 10 ]; do
+			put_if "$((R_PS + i))" ""
+			i=$((i + 1))
+		done
+		log_follow
+		printf '\033[20;1H'
+	} > "$OUT"
+}
+
+# New lines move up inside the log rows only. Long lines are split
+# here, into the window file. The console only receives short rows.
+log_follow() {
+	[ -r /var/log/panel.log ] || return 0
+	now=$(wc -l < /var/log/panel.log)
+	now=$((now + 0))
+	if [ "$now" -lt "$LOG_SEEN" ]; then
+		LOG_SEEN=0
+		: > /tmp/panel-win
+	fi
+	[ "$now" -le "$LOG_SEEN" ] && return 0
+	start=$((LOG_SEEN + 1))
+	if [ "$LOG_SEEN" -eq 0 ] && [ "$now" -gt "$LOGN" ]; then
+		start=$((now - LOGN + 1))
+	fi
+	tail -n +"$start" /var/log/panel.log | awk -v w="$MAXC" '
+		{
+			gsub(/[\001-\037\177]/, "")
+			s = $0
+			if (length(s) == 0) {
+				print ""
+				next
+			}
+			while (length(s) > w) {
+				print substr(s, 1, w)
+				s = substr(s, w + 1)
+			}
+			print s
+		}
+	' >> /tmp/panel-win
+	LOG_SEEN=$now
+	tail -n "$LOGN" /tmp/panel-win > /tmp/panel-win.new
+	mv /tmp/panel-win.new /tmp/panel-win
+	i=0
+	while IFS= read -r line; do
+		put $((R_LOG + i)) "$line"
+		i=$((i + 1))
+		[ "$i" -ge "$LOGN" ] && break
+	done < /tmp/panel-win
+	while [ "$i" -lt "$LOGN" ]; do
+		put $((R_LOG + i)) ""
+		i=$((i + 1))
+	done
+}
+
+paint
+refresh
+if [ "$MODE" = once ]; then
 	exit 0
 fi
 while true; do
-	sleep 5
-	draw
+	sleep 1
+	refresh
 done
+
